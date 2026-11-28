@@ -6,10 +6,12 @@ import { callAiChat, getUserAiConfig } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 
 const updateAiConfigSchema = z.object({
+  aiEnabled: z.boolean().optional().default(true),
   baseUrl: z.string().url("Valid API Base URL is required"),
   apiKey: z.string().max(300).optional().nullable(),
   model: z.string().min(1, "Primary model name is required").max(120),
   fastModel: z.string().max(120).optional().nullable(),
+  contextWindow: z.number().int().min(4096).max(2097152).default(32768),
   timeoutSeconds: z.number().int().min(30).max(900).default(300),
   customInstructions: z.string().max(2000).optional().nullable(),
   temperature: z.number().min(0).max(2).default(0.4),
@@ -25,6 +27,7 @@ export async function GET() {
   const cfg = await getUserAiConfig(user.id);
   return NextResponse.json({
     config: {
+      aiEnabled: cfg.aiEnabled,
       baseUrl: cfg.baseUrl,
       hasApiKey: Boolean(cfg.apiKey),
       maskedApiKey: cfg.apiKey
@@ -32,6 +35,7 @@ export async function GET() {
         : "",
       model: cfg.model,
       fastModel: cfg.fastModel || "",
+      contextWindow: cfg.contextWindow,
       timeoutSeconds: cfg.timeoutSeconds,
       customInstructions: cfg.customInstructions || "",
       temperature: cfg.temperature,
@@ -72,20 +76,24 @@ export async function PUT(request: NextRequest) {
       where: { userId: user.id },
       create: {
         userId: user.id,
+        aiEnabled: d.aiEnabled,
         baseUrl: d.baseUrl.replace(/\/+$/, ""),
         apiKey: nextApiKey,
         model: d.model.trim(),
         fastModel: d.fastModel?.trim() || null,
+        contextWindow: d.contextWindow,
         timeoutSeconds: d.timeoutSeconds,
         customInstructions: d.customInstructions?.trim() || null,
         temperature: d.temperature,
         debugMode: d.debugMode,
       },
       update: {
+        aiEnabled: d.aiEnabled,
         baseUrl: d.baseUrl.replace(/\/+$/, ""),
         apiKey: nextApiKey,
         model: d.model.trim(),
         fastModel: d.fastModel?.trim() || null,
+        contextWindow: d.contextWindow,
         timeoutSeconds: d.timeoutSeconds,
         customInstructions: d.customInstructions?.trim() || null,
         temperature: d.temperature,
@@ -95,6 +103,7 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({
       config: {
+        aiEnabled: saved.aiEnabled,
         baseUrl: saved.baseUrl,
         hasApiKey: Boolean(saved.apiKey),
         maskedApiKey: saved.apiKey
@@ -102,6 +111,7 @@ export async function PUT(request: NextRequest) {
           : "",
         model: saved.model,
         fastModel: saved.fastModel || "",
+        contextWindow: saved.contextWindow,
         timeoutSeconds: saved.timeoutSeconds,
         customInstructions: saved.customInstructions || "",
         temperature: saved.temperature,
@@ -153,16 +163,39 @@ export async function POST(request: NextRequest) {
       }
 
       const data = (await res.json()) as {
-        data?: Array<{ id: string }>;
-        models?: Array<{ name?: string; id?: string }>;
+        data?: Array<{
+          id: string;
+          context_length?: number;
+          max_model_len?: number;
+          meta?: { n_ctx_train?: number };
+        }>;
+        models?: Array<{ name?: string; id?: string; context_length?: number }>;
       };
-      const models = (
-        data.data?.map((m) => m.id) ||
-        data.models?.map((m) => m.id || m.name || "") ||
-        []
-      ).filter(Boolean);
 
-      return NextResponse.json({ models });
+      const modelMeta: Record<string, { contextWindow?: number }> = {};
+      const models: string[] = [];
+
+      for (const m of data.data || []) {
+        if (!m.id) continue;
+        models.push(m.id);
+        const ctx =
+          m.context_length || m.max_model_len || m.meta?.n_ctx_train;
+        if (typeof ctx === "number" && ctx >= 4096) {
+          modelMeta[m.id] = { contextWindow: ctx };
+        }
+      }
+      if (models.length === 0) {
+        for (const m of data.models || []) {
+          const id = m.id || m.name || "";
+          if (!id) continue;
+          models.push(id);
+          if (typeof m.context_length === "number" && m.context_length >= 4096) {
+            modelMeta[id] = { contextWindow: m.context_length };
+          }
+        }
+      }
+
+      return NextResponse.json({ models, modelMeta });
     }
 
     const aiRequest = AI_PROMPTS.connectionTest(
@@ -170,6 +203,7 @@ export async function POST(request: NextRequest) {
     );
     const result = await callAiChat({
       userId: user.id,
+      allowWhenDisabled: true,
       ...aiRequest,
     });
 

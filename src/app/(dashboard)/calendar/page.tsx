@@ -67,6 +67,7 @@ import { getBrowserTimeZone, getShortTimeZoneName } from "@/lib/timezone";
 import { DateInputDDMMYYYY } from "@/components/ui/date-input";
 import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
 import { readSseStream } from "@/lib/sse-client";
+import { useAiStatus } from "@/hooks/use-ai-status";
 
 interface RecurrenceRule {
   frequency: "NONE" | "DAILY" | "WEEKLY";
@@ -187,8 +188,82 @@ function formatCompactTimeRange(startIso: string, endIso: string): string {
   return `${sStr} ${sAmPm}–${eStr} ${eAmPm}`;
 }
 
-const HOUR_ROW_HEIGHT = 82; // px per hour on the time grid so 50-min classes comfortably fit title + time
+const HOUR_ROW_HEIGHT = 76; // px per hour so 50-min classes fit title + time cleanly without huge bottom whitespace
+const HALF_HOUR_OFFSET = HOUR_ROW_HEIGHT / 2;
 const subscribeNoop = () => () => { };
+
+function formatGapDuration(mins: number): string {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m break`;
+  if (h > 0) return `${h}h free`;
+  return `${m}m break`;
+}
+
+function computeDayBlocksAndBreaks(dayEvents: CalendarEvent[], startHour: number) {
+  const items = dayEvents
+    .map((ev) => {
+      const s = new Date(ev.startAt);
+      const e = new Date(ev.endAt);
+      const startMin = (s.getHours() - startHour) * 60 + s.getMinutes();
+      const endMin = (e.getHours() - startHour) * 60 + e.getMinutes();
+      const durationMin = Math.max(30, endMin - startMin);
+      return { ev, startMin, endMin: Math.max(startMin + 30, endMin), durationMin };
+    })
+    .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+
+  // Assign horizontal lanes for overlapping intervals
+  const laneEnds: number[] = [];
+  const placed = items.map((item) => {
+    let lane = laneEnds.findIndex((end) => end <= item.startMin);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(item.endMin);
+    } else {
+      laneEnds[lane] = item.endMin;
+    }
+    return { ...item, lane, laneCount: 1 };
+  });
+
+  // Group connected overlapping clusters to compute laneCount per cluster
+  let clusterStart = 0;
+  let clusterEnd = -Infinity;
+  for (let i = 0; i <= placed.length; i++) {
+    const cur = placed[i];
+    if (!cur || cur.startMin >= clusterEnd) {
+      if (i > clusterStart) {
+        let maxLane = 0;
+        for (let k = clusterStart; k < i; k++) {
+          maxLane = Math.max(maxLane, placed[k].lane);
+        }
+        for (let k = clusterStart; k < i; k++) {
+          placed[k].laneCount = maxLane + 1;
+        }
+      }
+      if (cur) {
+        clusterStart = i;
+        clusterEnd = cur.endMin;
+      }
+    } else {
+      clusterEnd = Math.max(clusterEnd, cur.endMin);
+    }
+  }
+
+  // Detect clean break slots between consecutive blocks (15m to 120m)
+  const breaks: Array<{ startMin: number; endMin: number; durationMin: number }> = [];
+  let sweepEnd = -Infinity;
+  for (const item of placed) {
+    if (sweepEnd > -Infinity && item.startMin > sweepEnd) {
+      const gap = item.startMin - sweepEnd;
+      if (gap >= 15 && gap <= 120) {
+        breaks.push({ startMin: sweepEnd, endMin: item.startMin, durationMin: gap });
+      }
+    }
+    sweepEnd = Math.max(sweepEnd, item.endMin);
+  }
+
+  return { placed, breaks };
+}
 
 type ViewMode = "WEEK" | "MONTH" | "DAY";
 
@@ -242,6 +317,7 @@ export default function CalendarPage() {
   const ttFileRef = useRef<HTMLInputElement>(null);
   const ttAbortRef = useRef<AbortController | null>(null);
   const { upsertExternalTask, dismissAiTask } = useBackgroundAi();
+  const { aiEnabled } = useAiStatus();
   const [ttOpen, setTtOpen] = useState(false);
   const [ttFile, setTtFile] = useState<File | null>(null);
   const [ttPreviewUrl, setTtPreviewUrl] = useState<string | null>(null);
@@ -375,9 +451,25 @@ export default function CalendarPage() {
     return showSatSun ? weekDays : weekDays.slice(0, 5);
   }, [weekDays, weekendPref, hasWeekendEvents]);
 
+  const [nowMs, setNowMs] = useState<number>(0);
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const init = setTimeout(tick, 0);
+    const id = setInterval(tick, 30000);
+    return () => {
+      clearTimeout(init);
+      clearInterval(id);
+    };
+  }, []);
+
+  const nowDate = useMemo(
+    () => (nowMs > 0 ? new Date(nowMs) : null),
+    [nowMs],
+  );
+
   const timeGridBounds = useMemo(() => {
     let minHour = 8;
-    let maxHour = 17;
+    let maxHour = 14;
     for (const d of visibleWeekDays) {
       for (const ev of filteredEvents) {
         if (ev.allDay || !isSameDay(new Date(ev.startAt), d)) continue;
@@ -387,12 +479,18 @@ export default function CalendarPage() {
         maxHour = Math.max(maxHour, e.getHours() + (e.getMinutes() > 0 ? 1 : 0));
       }
     }
+    if (nowDate) {
+      const nh = nowDate.getHours();
+      if (nh >= 6 && nh <= 19) {
+        maxHour = Math.max(maxHour, nh + 1);
+      }
+    }
     const startHour = Math.max(6, minHour);
     const endHour = Math.min(22, Math.max(startHour + 6, maxHour));
     const hours: number[] = [];
     for (let h = startHour; h <= endHour; h++) hours.push(h);
     return { startHour, endHour, hours };
-  }, [visibleWeekDays, filteredEvents]);
+  }, [visibleWeekDays, filteredEvents, nowDate]);
 
   function openNewDialog(date?: Date) {
     const target = date || selectedDate;
@@ -784,7 +882,7 @@ export default function CalendarPage() {
 
   const dayGridBounds = useMemo(() => {
     let minHour = 8;
-    let maxHour = 17;
+    let maxHour = 14;
     for (const ev of selectedDayEvents) {
       if (ev.allDay) continue;
       const s = new Date(ev.startAt);
@@ -792,28 +890,19 @@ export default function CalendarPage() {
       minHour = Math.min(minHour, s.getHours());
       maxHour = Math.max(maxHour, e.getHours() + (e.getMinutes() > 0 ? 1 : 0));
     }
+    if (nowDate) {
+      const nh = nowDate.getHours();
+      if (nh >= 6 && nh <= 19) {
+        maxHour = Math.max(maxHour, nh + 1);
+      }
+    }
     const startHour = Math.max(6, minHour);
     const endHour = Math.min(22, Math.max(startHour + 6, maxHour));
     const hours: number[] = [];
     for (let h = startHour; h <= endHour; h++) hours.push(h);
     return { startHour, endHour, hours };
-  }, [selectedDayEvents]);
+  }, [selectedDayEvents, nowDate]);
 
-  const [nowMs, setNowMs] = useState<number>(0);
-  useEffect(() => {
-    const tick = () => setNowMs(Date.now());
-    const init = setTimeout(tick, 0);
-    const id = setInterval(tick, 30000);
-    return () => {
-      clearTimeout(init);
-      clearInterval(id);
-    };
-  }, []);
-
-  const nowDate = useMemo(
-    () => (nowMs > 0 ? new Date(nowMs) : null),
-    [nowMs],
-  );
   const isSelectedToday = nowDate ? isSameDay(selectedDate, nowDate) : false;
   const nextOrCurrentTodayEvent = useMemo(() => {
     const todaySorted = [...selectedDayEvents]
@@ -865,10 +954,12 @@ export default function CalendarPage() {
               Reset / Clear ({rawEvents.length})
             </Button>
           )}
-          <Button variant="outline" onClick={() => setTtOpen(true)}>
-            <Upload className="h-4 w-4 text-primary" />
-            Import Timetable
-          </Button>
+          {aiEnabled && (
+            <Button variant="outline" onClick={() => setTtOpen(true)}>
+              <Upload className="h-4 w-4 text-primary" />
+              Import Timetable
+            </Button>
+          )}
           <Button variant="glow" onClick={() => openNewDialog()}>
             <Plus className="h-4 w-4" />
             Add Event / Lecture
@@ -919,6 +1010,12 @@ export default function CalendarPage() {
               <ChevronRight className="h-4 w-4" />
             </Button>
             <span className="text-sm font-semibold ml-2">{headerTitle}</span>
+            {nowDate && (
+              <span className="hidden xl:inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-mono text-rose-200 ml-2">
+                <span className="h-1.5 w-1.5 rounded-full bg-rose-400 animate-pulse" />
+                {format(nowDate, "h:mm a")} {tzLabel}
+              </span>
+            )}
           </div>
         </div>
 
@@ -1102,172 +1199,271 @@ export default function CalendarPage() {
               {/* Scrollable Proportional Hour Grid */}
               {loading ? (
                 <div className="h-[460px] shimmer" />
-              ) : (
-                <div className="overflow-x-auto">
-                  <div
-                    className="grid relative select-none"
-                    style={{
-                      gridTemplateColumns: `68px repeat(${visibleWeekDays.length}, minmax(0, 1fr))`,
-                      height: `${(timeGridBounds.endHour - timeGridBounds.startHour) * HOUR_ROW_HEIGHT}px`,
-                    }}
-                  >
-                    {/* Left Hour Labels */}
-                    <div className="relative border-r border-glass-border/50 bg-muted/15">
-                      {timeGridBounds.hours.slice(0, -1).map((hour, idx) => (
+              ) : (() => {
+                const weekGridTotalMin =
+                  (timeGridBounds.endHour - timeGridBounds.startHour) * 60;
+                const weekNowMin = nowDate
+                  ? (nowDate.getHours() - timeGridBounds.startHour) * 60 +
+                    nowDate.getMinutes()
+                  : -1;
+                const showWeekNowLine =
+                  Boolean(nowDate) &&
+                  weekNowMin >= 0 &&
+                  weekNowMin <= weekGridTotalMin;
+                const weekNowTopPx = (weekNowMin / 60) * HOUR_ROW_HEIGHT;
+                const isTodayInWeek =
+                  Boolean(nowDate) &&
+                  visibleWeekDays.some((d) => isSameDay(d, nowDate!));
+
+                return (
+                  <div className="overflow-x-auto">
+                    <div
+                      className="grid relative select-none"
+                      style={{
+                        gridTemplateColumns: `68px repeat(${visibleWeekDays.length}, minmax(0, 1fr))`,
+                        height: `${(timeGridBounds.endHour - timeGridBounds.startHour) * HOUR_ROW_HEIGHT}px`,
+                      }}
+                    >
+                      {/* Left Hour Labels */}
+                      <div className="relative border-r border-glass-border/50 bg-muted/15">
+                        {timeGridBounds.hours.slice(0, -1).map((hour, idx) => (
+                          <div
+                            key={hour}
+                            className="absolute left-0 right-0 px-2 text-right pr-2.5 text-[11px] font-medium text-muted-foreground/80"
+                            style={{ top: `${idx * HOUR_ROW_HEIGHT + 4}px` }}
+                          >
+                            {hour === 12
+                              ? "12 PM"
+                              : hour > 12
+                                ? `${hour - 12} PM`
+                                : `${hour} AM`}
+                          </div>
+                        ))}
+                        {showWeekNowLine && nowDate && (
+                          <div
+                            className="absolute right-1.5 -translate-y-1/2 z-30 rounded-md px-1.5 py-0.5 text-[10px] font-mono font-bold shadow-sm border"
+                            style={{
+                              top: `${weekNowTopPx}px`,
+                              backgroundColor: isTodayInWeek
+                                ? "rgba(244, 63, 94, 0.92)"
+                                : "rgba(139, 92, 246, 0.25)",
+                              borderColor: isTodayInWeek
+                                ? "rgba(251, 113, 133, 0.8)"
+                                : "rgba(167, 139, 250, 0.45)",
+                              color: isTodayInWeek ? "#FFFFFF" : "#DDD6FE",
+                            }}
+                            title={`Current time (${format(nowDate, "h:mm a")})`}
+                          >
+                            {format(nowDate, "h:mm a")}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Subtle Full-Width Time-of-Day Reference Line */}
+                      {showWeekNowLine && (
                         <div
-                          key={hour}
-                          className="absolute left-0 right-0 px-2 text-right pr-2.5 text-[11px] font-medium text-muted-foreground/80"
-                          style={{ top: `${idx * HOUR_ROW_HEIGHT + 4}px` }}
-                        >
-                          {hour === 12
-                            ? "12 PM"
-                            : hour > 12
-                              ? `${hour - 12} PM`
-                              : `${hour} AM`}
-                        </div>
-                      ))}
-                    </div>
+                          className="absolute left-[68px] right-0 z-20 border-t border-dashed pointer-events-none"
+                          style={{
+                            top: `${weekNowTopPx}px`,
+                            borderColor: isTodayInWeek
+                              ? "rgba(244, 63, 94, 0.38)"
+                              : "rgba(167, 139, 250, 0.32)",
+                          }}
+                        />
+                      )}
 
-                    {/* Day Columns */}
-                    {visibleWeekDays.map((day) => {
-                      const timedEvents = filteredEvents.filter(
-                        (e) => !e.allDay && isSameDay(new Date(e.startAt), day),
-                      );
-                      const isToday = isSameDay(day, new Date());
+                      {/* Day Columns */}
+                      {visibleWeekDays.map((day) => {
+                        const timedEvents = filteredEvents.filter(
+                          (e) => !e.allDay && isSameDay(new Date(e.startAt), day),
+                        );
+                        const isToday = isSameDay(day, new Date());
+                        const { placed, breaks } = computeDayBlocksAndBreaks(
+                          timedEvents,
+                          timeGridBounds.startHour,
+                        );
 
-                      return (
-                        <div
-                          key={`col-${day.toISOString()}`}
-                          className={cn(
-                            "relative border-r last:border-r-0 border-glass-border/50",
-                            isToday && "bg-primary/[0.03]",
-                          )}
-                        >
-                          {/* Hour + Half-Hour Guide Lines */}
-                          {timeGridBounds.hours.slice(0, -1).map((hour, idx) => (
-                            <div
-                              key={hour}
-                              className="absolute left-0 right-0 border-t border-glass-border/35 pointer-events-none"
-                              style={{
-                                top: `${idx * HOUR_ROW_HEIGHT}px`,
-                                height: `${HOUR_ROW_HEIGHT}px`,
-                              }}
-                            >
-                              <div className="w-full border-t border-dashed border-glass-border/15 mt-[34px]" />
-                            </div>
-                          ))}
-
-                          {/* Timed Event Blocks */}
-                          {timedEvents.map((ev) => {
-                            const s = new Date(ev.startAt);
-                            const e = new Date(ev.endAt);
-                            const startMin =
-                              (s.getHours() - timeGridBounds.startHour) * 60 +
-                              s.getMinutes();
-                            const endMin =
-                              (e.getHours() - timeGridBounds.startHour) * 60 +
-                              e.getMinutes();
-                            const durationMin = Math.max(30, endMin - startMin);
-                            const topPx = Math.max(
-                              2,
-                              (startMin / 60) * HOUR_ROW_HEIGHT + 2,
-                            );
-                            const heightPx = Math.max(
-                              36,
-                              (durationMin / 60) * HOUR_ROW_HEIGHT - 4,
-                            );
-                            const pal = getEventPalette(ev);
-                            const isVeryShort = heightPx < 46;
-
-                            return (
+                        return (
+                          <div
+                            key={`col-${day.toISOString()}`}
+                            className={cn(
+                              "relative border-r last:border-r-0 border-glass-border/50",
+                              isToday && "bg-primary/[0.03]",
+                            )}
+                          >
+                            {/* Hour + Exact Half-Hour Guide Lines */}
+                            {timeGridBounds.hours.slice(0, -1).map((hour, idx) => (
                               <div
-                                key={ev.occurrenceId || ev.id}
-                                onClick={() => openEditSeries(ev.id)}
-                                className="absolute left-1.5 right-1.5 rounded-xl border px-2.5 py-1.5 overflow-hidden group cursor-pointer transition-all hover:z-20 hover:shadow-lg hover:brightness-110 flex flex-col justify-between"
+                                key={hour}
+                                className="absolute left-0 right-0 border-t border-glass-border/35 pointer-events-none"
                                 style={{
-                                  top: `${topPx}px`,
-                                  height: `${heightPx}px`,
-                                  backgroundColor: pal.bg,
-                                  borderColor: `${pal.border}55`,
-                                  borderLeftWidth: "3px",
-                                  borderLeftColor: pal.border,
+                                  top: `${idx * HOUR_ROW_HEIGHT}px`,
+                                  height: `${HOUR_ROW_HEIGHT}px`,
                                 }}
                               >
-                                <div className="flex items-start justify-between gap-1 min-w-0">
-                                  <div className="min-w-0 flex-1">
-                                    {isVeryShort ? (
-                                      <p className="text-[11px] font-semibold truncate leading-tight" style={{ color: pal.text }}>
-                                        {ev.title} <span className="font-normal text-foreground/75">• {formatCompactTimeRange(ev.startAt, ev.endAt)}</span>
-                                      </p>
-                                    ) : (
-                                      <>
-                                        <p
-                                          className="text-xs font-semibold truncate leading-tight"
-                                          style={{ color: pal.text }}
-                                        >
-                                          {ev.title}
-                                        </p>
-                                        <p className="text-[11px] text-foreground/75 whitespace-nowrap mt-0.5 leading-tight">
-                                          {formatCompactTimeRange(ev.startAt, ev.endAt)}
-                                        </p>
-                                      </>
-                                    )}
-                                  </div>
+                                <div
+                                  className="w-full border-t border-dashed border-glass-border/15"
+                                  style={{ marginTop: `${HALF_HOUR_OFFSET}px` }}
+                                />
+                              </div>
+                            ))}
 
-                                  <div
-                                    className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 bg-background/80 rounded-md p-0.5 backdrop-blur-sm"
-                                    onClick={(evt) => evt.stopPropagation()}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditSeries(ev.id)}
-                                      className="p-1 rounded hover:bg-glass-hover text-foreground/80 cursor-pointer"
-                                      title="Edit series"
+                            {/* Live Current-Time Solid Indicator on Today */}
+                            {isToday && showWeekNowLine && nowDate && (
+                              <>
+                                <div
+                                  className="absolute inset-x-0 top-0 bg-muted/[0.12] pointer-events-none z-10"
+                                  style={{ height: `${weekNowTopPx}px` }}
+                                />
+                                <div
+                                  className="absolute left-0 right-0 z-30 flex items-center pointer-events-none -translate-y-1/2"
+                                  style={{ top: `${weekNowTopPx}px` }}
+                                >
+                                  <span className="h-2.5 w-2.5 -ml-[5px] rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.95)] ring-2 ring-background" />
+                                  <div className="flex-1 h-[2px] bg-gradient-to-r from-rose-500 via-primary to-primary/70 shadow-[0_0_8px_rgba(244,63,94,0.5)]" />
+                                </div>
+                              </>
+                            )}
+
+                            {/* Structured Break / Gap Indicators */}
+                            {breaks.map((brk) => {
+                              const topPx = (brk.startMin / 60) * HOUR_ROW_HEIGHT + 1;
+                              const heightPx = (brk.durationMin / 60) * HOUR_ROW_HEIGHT - 2;
+                              if (heightPx < 16) return null;
+                              return (
+                                <div
+                                  key={`brk-${day.toISOString()}-${brk.startMin}`}
+                                  className="absolute left-1 right-1 rounded-md border border-dashed border-glass-border/30 bg-muted/[0.16] flex items-center justify-center pointer-events-none"
+                                  style={{
+                                    top: `${topPx}px`,
+                                    height: `${heightPx}px`,
+                                  }}
+                                >
+                                  <span className="text-[9px] font-medium text-muted-foreground/60 tracking-wide">
+                                    {formatGapDuration(brk.durationMin)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+
+                            {/* Timed Event Blocks (Tight flush alignment + overlap lanes) */}
+                            {placed.map(({ ev, startMin, durationMin, lane, laneCount }) => {
+                              const topPx = Math.max(
+                                1,
+                                (startMin / 60) * HOUR_ROW_HEIGHT + 1,
+                              );
+                              const heightPx = Math.max(
+                                34,
+                                (durationMin / 60) * HOUR_ROW_HEIGHT - 2,
+                              );
+                              const pal = getEventPalette(ev);
+                              const isVeryShort = heightPx < 44;
+                              const isLive =
+                                nowDate !== null &&
+                                new Date(ev.startAt) <= nowDate &&
+                                new Date(ev.endAt) > nowDate;
+                              const laneWidthPct = 100 / laneCount;
+                              const leftStyle = `calc(${lane * laneWidthPct}% + 3px)`;
+                              const widthStyle = `calc(${laneWidthPct}% - 6px)`;
+
+                              return (
+                                <div
+                                  key={ev.occurrenceId || ev.id}
+                                  onClick={() => openEditSeries(ev.id)}
+                                  className={cn(
+                                    "absolute rounded-lg border px-2 py-1.5 overflow-hidden group cursor-pointer transition-all hover:z-20 hover:shadow-lg hover:brightness-110 flex flex-col justify-between",
+                                    isLive && "ring-1 ring-rose-400/70 shadow-md shadow-rose-500/10",
+                                  )}
+                                  style={{
+                                    top: `${topPx}px`,
+                                    height: `${heightPx}px`,
+                                    left: leftStyle,
+                                    width: widthStyle,
+                                    backgroundColor: pal.bg,
+                                    borderColor: `${pal.border}55`,
+                                    borderLeftWidth: "3px",
+                                    borderLeftColor: pal.border,
+                                  }}
+                                >
+                                  <div className="flex items-start justify-between gap-1 min-w-0">
+                                    <div className="min-w-0 flex-1">
+                                      {isVeryShort ? (
+                                        <p className="text-[11px] font-semibold truncate leading-tight" style={{ color: pal.text }}>
+                                          {ev.title} <span className="font-normal text-foreground/75">• {formatCompactTimeRange(ev.startAt, ev.endAt)}</span>
+                                        </p>
+                                      ) : (
+                                        <>
+                                          <p
+                                            className="text-xs font-semibold truncate leading-tight flex items-center gap-1"
+                                            style={{ color: pal.text }}
+                                          >
+                                            <span className="truncate">{ev.title}</span>
+                                            {isLive && (
+                                              <span className="h-1.5 w-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
+                                            )}
+                                          </p>
+                                          <p className="text-[11px] text-foreground/75 whitespace-nowrap mt-0.5 leading-tight">
+                                            {formatCompactTimeRange(ev.startAt, ev.endAt)}
+                                          </p>
+                                        </>
+                                      )}
+                                    </div>
+
+                                    <div
+                                      className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 bg-background/80 rounded-md p-0.5 backdrop-blur-sm"
+                                      onClick={(evt) => evt.stopPropagation()}
                                     >
-                                      <Edit2 className="h-3 w-3" />
-                                    </button>
-                                    {ev.isRecurring && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          skipOccurrence(ev.id, ev.startAt)
-                                        }
-                                        className="p-1 rounded hover:bg-glass-hover text-amber-400 cursor-pointer"
-                                        title="Skip this day only"
+                                        onClick={() => openEditSeries(ev.id)}
+                                        className="p-1 rounded hover:bg-glass-hover text-foreground/80 cursor-pointer"
+                                        title="Edit series"
                                       >
-                                        <Ban className="h-3 w-3" />
+                                        <Edit2 className="h-3 w-3" />
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDelete(ev.id)}
-                                      className="p-1 rounded hover:bg-glass-hover text-destructive cursor-pointer"
-                                      title="Delete series"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </button>
+                                      {ev.isRecurring && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            skipOccurrence(ev.id, ev.startAt)
+                                          }
+                                          className="p-1 rounded hover:bg-glass-hover text-amber-400 cursor-pointer"
+                                          title="Skip this day only"
+                                        >
+                                          <Ban className="h-3 w-3" />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDelete(ev.id)}
+                                        className="p-1 rounded hover:bg-glass-hover text-destructive cursor-pointer"
+                                        title="Delete series"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    </div>
                                   </div>
-                                </div>
 
-                                {heightPx >= 72 && (
-                                  <div className="flex items-center justify-between gap-1 text-[10px] text-foreground/65 pt-0.5">
-                                    <span className="truncate">
-                                      {ev.location || ev.eventType}
-                                    </span>
-                                    {ev.isRecurring && (
-                                      <Repeat className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
+                                  {heightPx >= 66 && (
+                                    <div className="flex items-center justify-between gap-1 text-[10px] text-foreground/65 pt-0.5">
+                                      <span className="truncate">
+                                        {ev.location || ev.eventType}
+                                      </span>
+                                      {ev.isRecurring && (
+                                        <Repeat className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </Card>
           )}
 
@@ -1314,6 +1510,11 @@ export default function CalendarPage() {
                       <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                         {format(day, "EEE")}
                       </span>
+                      {isToday && nowDate && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 border border-rose-500/35">
+                          {format(nowDate, "h:mm a")}
+                        </span>
+                      )}
                     </button>
                     <Button
                       variant="ghost"
@@ -1336,11 +1537,19 @@ export default function CalendarPage() {
                     ) : (
                       dayEvents.map((ev) => {
                         const pal = getEventPalette(ev);
+                        const isLive =
+                          !ev.allDay &&
+                          nowDate !== null &&
+                          new Date(ev.startAt) <= nowDate &&
+                          new Date(ev.endAt) > nowDate;
                         return (
                           <div
                             key={ev.occurrenceId || ev.id}
                             onClick={() => openEditSeries(ev.id)}
-                            className="rounded-xl border p-2.5 space-y-1 group cursor-pointer transition-all hover:brightness-110"
+                            className={cn(
+                              "rounded-xl border p-2.5 space-y-1 group cursor-pointer transition-all hover:brightness-110",
+                              isLive && "ring-1 ring-rose-400/70 shadow-md shadow-rose-500/10",
+                            )}
                             style={{
                               backgroundColor: pal.bg,
                               borderColor: `${pal.border}55`,
@@ -1350,10 +1559,15 @@ export default function CalendarPage() {
                           >
                             <div className="flex items-start justify-between gap-1.5">
                               <p
-                                className="text-xs font-semibold leading-snug"
+                                className="text-xs font-semibold leading-snug flex items-center gap-1.5"
                                 style={{ color: pal.text }}
                               >
-                                {ev.title}
+                                <span>{ev.title}</span>
+                                {isLive && (
+                                  <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-rose-500 text-white">
+                                    NOW
+                                  </span>
+                                )}
                               </p>
                               {ev.isRecurring && (
                                 <Repeat
@@ -1628,9 +1842,8 @@ export default function CalendarPage() {
           ? (nowDate.getHours() - dayGridBounds.startHour) * 60 +
             nowDate.getMinutes()
           : -1;
-        const showNowLine =
+        const showDayTimeRef =
           Boolean(nowDate) &&
-          isSelectedToday &&
           nowMinutes >= 0 &&
           nowMinutes <=
             (dayGridBounds.endHour - dayGridBounds.startHour) * 60;
@@ -1709,184 +1922,240 @@ export default function CalendarPage() {
               )}
 
               {/* Hourly Ruler + Positioned Blocks */}
-              {selectedDayEvents.length === 0 ? (
-                <div className="flex-1 min-h-[380px] p-10 flex flex-col items-center justify-center text-center space-y-3">
-                  <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center">
-                    <CalendarIcon className="h-6 w-6 text-primary" />
-                  </div>
-                  <div className="space-y-1">
-                    <h4 className="text-base font-semibold text-foreground">
-                      Clear Schedule
-                    </h4>
-                    <p className="text-xs text-muted-foreground max-w-sm">
-                      No lectures, labs, or exams on {format(selectedDate, "EEEE")}. Use &ldquo;Add Event / Lecture&rdquo; above to schedule one.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-4 sm:p-5 overflow-x-auto">
-                  <div
-                    className="grid relative min-w-[440px] select-none"
-                    style={{
-                      gridTemplateColumns: "64px minmax(0, 1fr)",
-                      height: `${(dayGridBounds.endHour - dayGridBounds.startHour) * HOUR_ROW_HEIGHT}px`,
-                    }}
-                  >
-                    {/* Hour Labels */}
-                    <div className="relative border-r border-glass-border/50">
-                      {dayGridBounds.hours.slice(0, -1).map((hour, idx) => (
-                        <div
-                          key={hour}
-                          className="absolute left-0 right-0 pr-3 text-right text-[11px] font-mono text-muted-foreground/80"
-                          style={{ top: `${idx * HOUR_ROW_HEIGHT + 4}px` }}
-                        >
-                          {hour === 12
-                            ? "12 PM"
-                            : hour > 12
-                              ? `${hour - 12} PM`
-                              : `${hour} AM`}
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Event Track */}
-                    <div className="relative">
-                      {dayGridBounds.hours.slice(0, -1).map((hour, idx) => (
-                        <div
-                          key={hour}
-                          className="absolute left-0 right-0 border-t border-glass-border/35 pointer-events-none"
-                          style={{
-                            top: `${idx * HOUR_ROW_HEIGHT}px`,
-                            height: `${HOUR_ROW_HEIGHT}px`,
-                          }}
-                        >
-                          <div className="w-full border-t border-dashed border-glass-border/15 mt-[41px]" />
-                        </div>
-                      ))}
-
-                      {/* Live Current Time Indicator */}
-                      {showNowLine && nowDate && (
-                        <div
-                          className="absolute left-0 right-0 z-30 flex items-center pointer-events-none"
-                          style={{ top: `${nowLineTopPx}px` }}
-                        >
-                          <span className="h-2.5 w-2.5 -ml-1.5 rounded-full bg-primary shadow-[0_0_12px_rgba(124,58,237,0.9)]" />
-                          <div className="flex-1 h-[2px] bg-gradient-to-r from-primary via-accent to-transparent" />
-                          <span className="rounded-md bg-primary px-1.5 py-0.5 text-[9px] font-mono font-bold text-white shadow">
-                            {format(nowDate, "HH:mm")}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Timed Event Cards */}
-                      {timedDayEvents.map((ev) => {
-                        const s = new Date(ev.startAt);
-                        const e = new Date(ev.endAt);
-                        const startMin =
-                          (s.getHours() - dayGridBounds.startHour) * 60 +
-                          s.getMinutes();
-                        const endMin =
-                          (e.getHours() - dayGridBounds.startHour) * 60 +
-                          e.getMinutes();
-                        const durationMin = Math.max(30, endMin - startMin);
-                        const topPx = Math.max(
-                          2,
-                          (startMin / 60) * HOUR_ROW_HEIGHT + 2,
-                        );
-                        const heightPx = Math.max(
-                          46,
-                          (durationMin / 60) * HOUR_ROW_HEIGHT - 4,
-                        );
-                        const pal = getEventPalette(ev);
-
-                        return (
+              {(() => {
+                const { placed, breaks } = computeDayBlocksAndBreaks(
+                  timedDayEvents,
+                  dayGridBounds.startHour,
+                );
+                return (
+                  <div className="p-4 sm:p-5 overflow-x-auto">
+                    <div
+                      className="grid relative min-w-[440px] select-none"
+                      style={{
+                        gridTemplateColumns: "68px minmax(0, 1fr)",
+                        height: `${(dayGridBounds.endHour - dayGridBounds.startHour) * HOUR_ROW_HEIGHT}px`,
+                      }}
+                    >
+                      {/* Hour Labels */}
+                      <div className="relative border-r border-glass-border/50">
+                        {dayGridBounds.hours.slice(0, -1).map((hour, idx) => (
                           <div
-                            key={ev.occurrenceId || ev.id}
-                            onClick={() => openEditSeries(ev.id)}
-                            className="absolute left-3 right-2 rounded-2xl border px-4 py-2.5 group cursor-pointer transition-all hover:z-20 hover:shadow-xl hover:brightness-110 flex items-center justify-between gap-3"
+                            key={hour}
+                            className="absolute left-0 right-0 pr-3 text-right text-[11px] font-mono text-muted-foreground/80"
+                            style={{ top: `${idx * HOUR_ROW_HEIGHT + 4}px` }}
+                          >
+                            {hour === 12
+                              ? "12 PM"
+                              : hour > 12
+                                ? `${hour - 12} PM`
+                                : `${hour} AM`}
+                          </div>
+                        ))}
+                        {showDayTimeRef && nowDate && (
+                          <div
+                            className="absolute right-1.5 -translate-y-1/2 z-30 rounded-md px-1.5 py-0.5 text-[10px] font-mono font-bold shadow-sm border"
                             style={{
-                              top: `${topPx}px`,
-                              height: `${heightPx}px`,
-                              backgroundColor: pal.bg,
-                              borderColor: `${pal.border}55`,
-                              borderLeftWidth: "4px",
-                              borderLeftColor: pal.border,
+                              top: `${nowLineTopPx}px`,
+                              backgroundColor: isSelectedToday
+                                ? "rgba(244, 63, 94, 0.92)"
+                                : "rgba(139, 92, 246, 0.25)",
+                              borderColor: isSelectedToday
+                                ? "rgba(251, 113, 133, 0.8)"
+                                : "rgba(167, 139, 250, 0.45)",
+                              color: isSelectedToday ? "#FFFFFF" : "#DDD6FE",
                             }}
                           >
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                                <span
-                                  className="text-sm font-semibold truncate"
-                                  style={{ color: pal.text }}
-                                >
-                                  {ev.title}
-                                </span>
-                                <Badge variant="outline" className="text-[10px] shrink-0">
-                                  {ev.eventType}
-                                </Badge>
-                                {ev.isRecurring && (
-                                  <Badge className="gap-1 text-[10px] shrink-0">
-                                    <Repeat className="h-2.5 w-2.5" /> Weekly
-                                  </Badge>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-3 text-xs text-foreground/75 flex-wrap">
-                                <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                                  <Clock className="h-3 w-3" />
-                                  {formatCompactTimeRange(ev.startAt, ev.endAt)}
-                                </span>
-                                <span className="text-[10px] text-foreground/60">
-                                  ({durationMin}m)
-                                </span>
-                                {ev.location && (
-                                  <span className="inline-flex items-center gap-1 text-[11px] text-accent">
-                                    <MapPin className="h-3 w-3" />
-                                    {ev.location}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
+                            {format(nowDate, "h:mm a")}
+                          </div>
+                        )}
+                      </div>
 
+                      {/* Event Track */}
+                      <div className="relative">
+                        {dayGridBounds.hours.slice(0, -1).map((hour, idx) => (
+                          <div
+                            key={hour}
+                            className="absolute left-0 right-0 border-t border-glass-border/35 pointer-events-none"
+                            style={{
+                              top: `${idx * HOUR_ROW_HEIGHT}px`,
+                              height: `${HOUR_ROW_HEIGHT}px`,
+                            }}
+                          >
                             <div
-                              className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100 bg-background/60 backdrop-blur-sm rounded-lg p-1"
-                              onClick={(evt) => evt.stopPropagation()}
+                              className="w-full border-t border-dashed border-glass-border/15"
+                              style={{ marginTop: `${HALF_HOUR_OFFSET}px` }}
+                            />
+                          </div>
+                        ))}
+
+                        {/* Time-of-Day Reference Indicator (Solid Live on Today, Dashed Guide on other days) */}
+                        {showDayTimeRef && nowDate && (
+                          <>
+                            {isSelectedToday && (
+                              <div
+                                className="absolute inset-x-0 top-0 bg-muted/[0.12] pointer-events-none z-10"
+                                style={{ height: `${nowLineTopPx}px` }}
+                              />
+                            )}
+                            <div
+                              className="absolute left-0 right-0 z-30 flex items-center pointer-events-none -translate-y-1/2"
+                              style={{ top: `${nowLineTopPx}px` }}
                             >
-                              <button
-                                type="button"
-                                onClick={() => openEditSeries(ev.id)}
-                                className="p-1.5 rounded-md hover:bg-glass-hover text-foreground/85 cursor-pointer"
-                                title="Edit series"
+                              {isSelectedToday ? (
+                                <>
+                                  <span className="h-2.5 w-2.5 -ml-[5px] rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.95)] ring-2 ring-background" />
+                                  <div className="flex-1 h-[2px] bg-gradient-to-r from-rose-500 via-primary to-primary/60" />
+                                  <span className="rounded-md bg-rose-500 px-1.5 py-0.5 text-[9px] font-mono font-bold text-white shadow">
+                                    NOW
+                                  </span>
+                                </>
+                              ) : (
+                                <div className="flex-1 border-t border-dashed border-primary/45" />
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        {/* Structured Break / Gap Indicators */}
+                        {breaks.map((brk) => {
+                          const topPx = (brk.startMin / 60) * HOUR_ROW_HEIGHT + 1;
+                          const heightPx = (brk.durationMin / 60) * HOUR_ROW_HEIGHT - 2;
+                          if (heightPx < 16) return null;
+                          return (
+                            <div
+                              key={`dbrk-${brk.startMin}`}
+                              className="absolute left-2 right-2 rounded-lg border border-dashed border-glass-border/35 bg-muted/[0.16] flex items-center justify-center pointer-events-none"
+                              style={{
+                                top: `${topPx}px`,
+                                height: `${heightPx}px`,
+                              }}
+                            >
+                              <span className="text-[10px] font-medium text-muted-foreground/70">
+                                {formatGapDuration(brk.durationMin)}
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {/* Timed Event Cards */}
+                        {placed.map(({ ev, startMin, durationMin, lane, laneCount }) => {
+                          const topPx = Math.max(
+                            1,
+                            (startMin / 60) * HOUR_ROW_HEIGHT + 1,
+                          );
+                          const heightPx = Math.max(
+                            38,
+                            (durationMin / 60) * HOUR_ROW_HEIGHT - 2,
+                          );
+                          const pal = getEventPalette(ev);
+                          const isLive =
+                            isSelectedToday &&
+                            nowDate !== null &&
+                            new Date(ev.startAt) <= nowDate &&
+                            new Date(ev.endAt) > nowDate;
+                          const laneWidthPct = 100 / laneCount;
+                          const leftStyle = `calc(${lane * laneWidthPct}% + 6px)`;
+                          const widthStyle = `calc(${laneWidthPct}% - 12px)`;
+
+                          return (
+                            <div
+                              key={ev.occurrenceId || ev.id}
+                              onClick={() => openEditSeries(ev.id)}
+                              className={cn(
+                                "absolute rounded-xl border px-3.5 py-2 group cursor-pointer transition-all hover:z-20 hover:shadow-xl hover:brightness-110 flex items-center justify-between gap-3",
+                                isLive && "ring-1 ring-rose-400/70 shadow-md shadow-rose-500/10",
+                              )}
+                              style={{
+                                top: `${topPx}px`,
+                                height: `${heightPx}px`,
+                                left: leftStyle,
+                                width: widthStyle,
+                                backgroundColor: pal.bg,
+                                borderColor: `${pal.border}55`,
+                                borderLeftWidth: "4px",
+                                borderLeftColor: pal.border,
+                              }}
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                                  <span
+                                    className="text-sm font-semibold truncate"
+                                    style={{ color: pal.text }}
+                                  >
+                                    {ev.title}
+                                  </span>
+                                  {isLive && (
+                                    <Badge className="text-[9px] px-1.5 py-0 bg-rose-500 text-white">
+                                      NOW
+                                    </Badge>
+                                  )}
+                                  <Badge variant="outline" className="text-[10px] shrink-0">
+                                    {ev.eventType}
+                                  </Badge>
+                                  {ev.isRecurring && (
+                                    <Badge className="gap-1 text-[10px] shrink-0">
+                                      <Repeat className="h-2.5 w-2.5" /> Weekly
+                                    </Badge>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-3 text-xs text-foreground/75 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                                    <Clock className="h-3 w-3" />
+                                    {formatCompactTimeRange(ev.startAt, ev.endAt)}
+                                  </span>
+                                  <span className="text-[10px] text-foreground/60">
+                                    ({durationMin}m)
+                                  </span>
+                                  {ev.location && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] text-accent">
+                                      <MapPin className="h-3 w-3" />
+                                      {ev.location}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div
+                                className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100 bg-background/60 backdrop-blur-sm rounded-lg p-1"
+                                onClick={(evt) => evt.stopPropagation()}
                               >
-                                <Edit2 className="h-3.5 w-3.5" />
-                              </button>
-                              {ev.isRecurring && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    skipOccurrence(ev.id, ev.startAt)
-                                  }
-                                  className="p-1.5 rounded-md hover:bg-glass-hover text-amber-400 cursor-pointer"
-                                  title="Skip this day only"
+                                  onClick={() => openEditSeries(ev.id)}
+                                  className="p-1.5 rounded-md hover:bg-glass-hover text-foreground/85 cursor-pointer"
+                                  title="Edit series"
                                 >
-                                  <Ban className="h-3.5 w-3.5" />
+                                  <Edit2 className="h-3.5 w-3.5" />
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(ev.id)}
-                                className="p-1.5 rounded-md hover:bg-glass-hover text-destructive cursor-pointer"
-                                title="Delete series"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                                {ev.isRecurring && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      skipOccurrence(ev.id, ev.startAt)
+                                    }
+                                    className="p-1.5 rounded-md hover:bg-glass-hover text-amber-400 cursor-pointer"
+                                    title="Skip this day only"
+                                  >
+                                    <Ban className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(ev.id)}
+                                  className="p-1.5 rounded-md hover:bg-glass-hover text-destructive cursor-pointer"
+                                  title="Delete series"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Right 4-col: Selected Day Spotlight & Chronological Feed */}

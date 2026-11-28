@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import {
   callAiChatStream,
+  computeAiBudgets,
   ensureNoteText,
   extractJsonFromAi,
   formatMessagesForLog,
@@ -286,7 +287,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Subject not found" }, { status: 404 });
   }
 
-  const enableThinking = forceThinking ?? aiConfig.debugMode;
+  // Never force slow extended thinking just because Debug Mode is enabled;
+  // Debug Mode logs full prompts and raw outputs without bloating thinking tokens.
+  const enableThinking = forceThinking ?? false;
+  const budgets = computeAiBudgets(aiConfig.contextWindow);
 
   const runExtraction = async (emit?: (event: string, data: unknown) => void) => {
     const runStartedAt = Date.now();
@@ -335,15 +339,29 @@ export async function POST(request: NextRequest) {
               .join("\n")
           : "None yet.";
 
-      const chunks = text ? splitSequentialChunks(text) : [];
-      const totalPasses = Math.max(1, chunks.length);
+      const chunks = text
+        ? splitSequentialChunks(
+            text,
+            budgets.extractChunkChars,
+            250,
+            budgets.extractMaxChunks,
+          )
+        : [];
+
+      if (chunks.length === 0) {
+        throw new Error(
+          `No selectable text could be extracted from "${note.title}" (it may be a scanned/image-only PDF or unsupported format). Upload a text-searchable PDF, DOCX, PPTX, or TXT file.`,
+        );
+      }
+
+      const totalPasses = chunks.length;
 
       emit?.("meta", {
         noteTitle: note.title,
         totalChunks: totalPasses,
         lockedModuleName,
         model: lastModel,
-        debugMode: enableThinking,
+        debugMode: aiConfig.debugMode,
       });
 
 interface ExtractedTopicEntry {
@@ -431,8 +449,10 @@ function getChunkPageRange(chunk: string): {
           skipLog: true,
           signal: request.signal,
           ...aiRequest,
-          maxThinkingChars: enableThinking ? 5500 : undefined,
-          maxTokens: enableThinking ? 1600 : 900,
+          maxThinkingChars: enableThinking ? budgets.maxThinkingChars : undefined,
+          maxTokens: enableThinking
+            ? Math.round(2400 * budgets.outputScale)
+            : Math.round(1100 * budgets.outputScale),
           onThinking: (txt) => emit?.("thinking", { chunkIndex: chunkIdx, text: txt }),
           onToken: (tok) => emit?.("token", { chunkIndex: chunkIdx, text: tok }),
         });
@@ -443,35 +463,7 @@ function getChunkPageRange(chunk: string): {
         return content;
       };
 
-      if (chunks.length === 0) {
-        const sourceContent = `Title: ${note.title}\nFilename: ${note.fileName}\n(No embedded text; infer concise chronological syllabus modules/topics if clear from the title.)`;
-        const aiRequest = AI_PROMPTS.extractTopics({
-          subjectName: subject.name,
-          existingSummary,
-          sourceContent,
-          lockedModuleName,
-          enableThinking,
-        });
-        const content = await runChunkStream("PASS 1/1", 0, aiRequest);
-        const parsed = extractJsonFromAi<{
-          modules?: Array<{
-            targetModuleId?: string | null;
-            name: string;
-            topics: RawTopicInput[];
-          }>;
-        }>(content);
-        for (const modEntry of parsed.modules || []) {
-          const normalizedTopics = (modEntry.topics || [])
-            .map((t) => normalizeTopicEntry(t))
-            .filter((t): t is ExtractedTopicEntry => Boolean(t));
-          if (normalizedTopics.length === 0) continue;
-          extractedModulesInOrder.push({
-            targetModuleId: modEntry.targetModuleId,
-            name: modEntry.name,
-            topics: normalizedTopics,
-          });
-        }
-      } else {
+      {
         for (let i = 0; i < chunks.length; i++) {
           if (request.signal.aborted) {
             throw new Error("Extraction stopped by user");

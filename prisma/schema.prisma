@@ -107,14 +107,16 @@ model Profile {
 model AiConfig {
   id                 String  @id @default(cuid())
   userId             String  @unique
+  aiEnabled          Boolean @default(true) // Master toggle: disable all AI features to use purely as notes & deadline manager
   baseUrl            String  @default("http://localhost:11434/v1")
   apiKey             String?
   model              String  @default("qwen3.5:9b")
-  fastModel          String? // Smaller model (e.g., qwen3.5:4b) for quick tasks like topic extraction & categorization
-  timeoutSeconds     Int     @default(300) // Extended timeout for local 8GB VRAM inference
+  fastModel          String? // Optional smaller/faster model for categorization & quick extraction
+  contextWindow      Int     @default(32768) // Model usable context window in tokens (e.g. 32768, 65536, 131072, 262144)
+  timeoutSeconds     Int     @default(300) // Extended timeout for local hybrid/GPU inference
   customInstructions String?
   temperature        Float   @default(0.4)
-  debugMode          Boolean @default(false) // Show live AI thinking stream across AI features
+  debugMode          Boolean @default(false) // Show live AI thinking stream & trace logs across AI features
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

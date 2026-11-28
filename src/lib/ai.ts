@@ -17,9 +17,9 @@ const UPLOAD_ROOT = path.resolve(
 export type AiMessageContent =
   | string
   | Array<
-      | { type: "text"; text: string }
-      | { type: "image_url"; image_url: { url: string } }
-    >;
+    | { type: "text"; text: string }
+    | { type: "image_url"; image_url: { url: string } }
+  >;
 
 export interface ChatMessageInput {
   role: "system" | "user" | "assistant";
@@ -127,23 +127,70 @@ export async function readIncomingText(
 }
 
 export interface AiConfigData {
+  aiEnabled: boolean;
   baseUrl: string;
   apiKey: string | null;
   model: string;
   fastModel: string | null;
+  contextWindow: number;
   timeoutSeconds: number;
   customInstructions: string | null;
   temperature: number;
   debugMode: boolean;
 }
 
+export interface DynamicAiBudgets {
+  contextWindow: number;
+  scale: number;
+  tutorMaterialChars: number;
+  assignmentMaterialChars: number;
+  flashcardNotesChars: number;
+  mockExamNotesChars: number;
+  mockExamSampleChars: number;
+  extractChunkChars: number;
+  extractMaxChunks: number;
+  whatsappChars: number;
+  maxThinkingChars: number;
+  outputScale: number;
+}
+
+function clampNum(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+/**
+ * Scales all context, chunking, and generation token budgets dynamically
+ * based on the user's configured model contextWindow (default 32K = 1.0x).
+ */
+export function computeAiBudgets(contextWindow = 32768): DynamicAiBudgets {
+  const safeWindow = clampNum(contextWindow || 32768, 8192, 1048576);
+  const scale = safeWindow / 32768;
+
+  return {
+    contextWindow: safeWindow,
+    scale,
+    tutorMaterialChars: clampNum(6500 * scale, 3500, 32000),
+    assignmentMaterialChars: clampNum(6500 * scale, 3500, 32000),
+    flashcardNotesChars: clampNum(5500 * scale, 3000, 24000),
+    mockExamNotesChars: clampNum(6000 * scale, 3500, 28000),
+    mockExamSampleChars: clampNum(5500 * scale, 3500, 24000),
+    extractChunkChars: clampNum(6200 * Math.min(scale, 3.2), 4000, 20000),
+    extractMaxChunks: clampNum(14 / Math.min(scale, 2.5), 6, 20),
+    whatsappChars: clampNum(12000 * Math.min(scale, 3.0), 7000, 36000),
+    maxThinkingChars: clampNum(18000 * Math.min(scale, 2.5), 12000, 45000),
+    outputScale: Math.min(2.0, Math.max(0.8, Math.sqrt(scale))),
+  };
+}
+
 export async function getUserAiConfig(userId: string): Promise<AiConfigData> {
   const cfg = await prisma.aiConfig.findUnique({ where: { userId } });
   return {
+    aiEnabled: cfg?.aiEnabled ?? true,
     baseUrl: (cfg?.baseUrl || "http://localhost:11434/v1").replace(/\/+$/, ""),
     apiKey: cfg?.apiKey || null,
     model: cfg?.model || "qwen3.5:9b",
     fastModel: cfg?.fastModel || null,
+    contextWindow: cfg?.contextWindow ?? 32768,
     timeoutSeconds: cfg?.timeoutSeconds ?? 300,
     customInstructions: cfg?.customInstructions || null,
     temperature: cfg?.temperature ?? 0.4,
@@ -158,8 +205,8 @@ export function formatMessagesForLog(messages: ChatMessageInput[]): string {
         typeof m.content === "string"
           ? m.content
           : m.content
-              .map((p) => (p.type === "text" ? p.text : "[image]"))
-              .join("\n");
+            .map((p) => (p.type === "text" ? p.text : "[image]"))
+            .join("\n");
       return `=== ${m.role.toUpperCase()} ===\n${text}`;
     })
     .join("\n\n");
@@ -221,12 +268,21 @@ function splitInlineThinkTags(raw: string): {
   extractedThinking: string;
 } {
   const thinkParts: string[] = [];
-  const clean = raw
+  let clean = raw
     .replace(/<think>([\s\S]*?)<\/think>/gi, (_, inner) => {
       if (inner && String(inner).trim()) thinkParts.push(String(inner).trim());
       return "";
     })
     .trim();
+
+  // Some local engines prefill "<think>\n" inside the prompt template so output begins directly in thinking and closes with </think>
+  const strayCloseIdx = clean.indexOf("</think>");
+  if (strayCloseIdx !== -1) {
+    const preThink = clean.slice(0, strayCloseIdx).trim();
+    if (preThink) thinkParts.push(preThink);
+    clean = clean.slice(strayCloseIdx + 8).trim();
+  }
+
   return {
     cleanContent: clean,
     extractedThinking: thinkParts.join("\n\n"),
@@ -247,9 +303,20 @@ export async function callAiChat(options: {
   logFeature?: string;
   skipLog?: boolean;
   signal?: AbortSignal;
+  allowWhenDisabled?: boolean;
 }): Promise<{ content: string; thinking: string; model: string }> {
   const startedAt = Date.now();
   const cfg = await getUserAiConfig(options.userId);
+  if (!cfg.aiEnabled) {
+    throw new Error(
+      "AI features are turned off in Settings. Enable AI to run AI tools.",
+    );
+  }
+  if (!cfg.aiEnabled && !options.allowWhenDisabled) {
+    throw new Error(
+      "AI features are turned off in Settings. Enable AI to run AI tools.",
+    );
+  }
   const selectedModel =
     options.tier === "fast" && cfg.fastModel?.trim()
       ? cfg.fastModel.trim()
@@ -258,6 +325,10 @@ export async function callAiChat(options: {
   const endpoint = `${cfg.baseUrl}/chat/completions`;
   const timeoutMs = Math.max(30, Math.min(900, cfg.timeoutSeconds)) * 1000;
   const isOllama = /11434|ollama/i.test(cfg.baseUrl);
+  const budgets = computeAiBudgets(cfg.contextWindow);
+  const effectiveMaxTokens = options.maxTokens
+    ? Math.max(128, Math.round(options.maxTokens * budgets.outputScale))
+    : undefined;
   const promptText = formatMessagesForLog(options.messages);
 
   const saveLog = async (res: {
@@ -313,7 +384,7 @@ export async function callAiChat(options: {
           ...(options.presencePenalty !== undefined
             ? { presence_penalty: options.presencePenalty }
             : {}),
-          ...(options.maxTokens ? { num_predict: options.maxTokens } : {}),
+          ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
         },
       });
 
@@ -369,8 +440,13 @@ export async function callAiChat(options: {
       ...(isOllama && options.repeatPenalty !== undefined
         ? { repeat_penalty: options.repeatPenalty }
         : {}),
-      ...(options.think === false ? { reasoning_effort: "none" } : {}),
-      ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+      ...(options.think === false
+        ? {
+          reasoning_effort: "none",
+          chat_template_kwargs: { enable_thinking: false },
+        }
+        : {}),
+      ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
       ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
     };
 
@@ -389,7 +465,7 @@ export async function callAiChat(options: {
       }
       const msg = err instanceof Error ? err.message : "Network error";
       throw new Error(
-        `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure Ollama is running.`,
+        `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure your AI server is running.`,
       );
     }
 
@@ -400,6 +476,7 @@ export async function callAiChat(options: {
       delete bodyObj.repeat_penalty;
       delete bodyObj.presence_penalty;
       delete bodyObj.reasoning_effort;
+      delete bodyObj.chat_template_kwargs;
       httpRes = await postAiHttpStream({
         url: endpoint,
         headers,
@@ -422,6 +499,7 @@ export async function callAiChat(options: {
           content?: string;
           reasoning?: string;
           reasoning_content?: string;
+          thinking?: string;
         };
       }>;
       model?: string;
@@ -432,6 +510,7 @@ export async function callAiChat(options: {
     const thinking = [
       msgObj?.reasoning?.trim(),
       msgObj?.reasoning_content?.trim(),
+      msgObj?.thinking?.trim(),
       extractedThinking,
     ]
       .filter(Boolean)
@@ -481,6 +560,11 @@ export async function callAiChatStream(options: {
 }): Promise<{ content: string; thinking: string; model: string }> {
   const startedAt = Date.now();
   const cfg = await getUserAiConfig(options.userId);
+  if (!cfg.aiEnabled) {
+    throw new Error(
+      "AI features are turned off in Settings. Enable AI to run AI tools.",
+    );
+  }
   const selectedModel =
     options.tier === "fast" && cfg.fastModel?.trim()
       ? cfg.fastModel.trim()
@@ -511,18 +595,31 @@ export async function callAiChatStream(options: {
   const endpoint = `${cfg.baseUrl}/chat/completions`;
   const timeoutMs = Math.max(30, Math.min(900, cfg.timeoutSeconds)) * 1000;
   const isOllama = /11434|ollama/i.test(cfg.baseUrl);
+  const budgets = computeAiBudgets(cfg.contextWindow);
+  const effectiveMaxTokens = options.maxTokens
+    ? Math.max(128, Math.round(options.maxTokens * budgets.outputScale))
+    : undefined;
+  const effectiveMaxThinkingChars = options.maxThinkingChars
+    ? Math.max(options.maxThinkingChars, budgets.maxThinkingChars)
+    : undefined;
+
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${cfg.apiKey || "ollama"}`,
   };
 
-  // Detect true stuck repetition loops vs normal multi-row reasoning
+  // Detect true stuck repetition loops OR full-block restarts before emitting JSON/text
   const detectThinkingAbort = (thinkBuf: string): string | null => {
-    if (options.maxThinkingChars && thinkBuf.length > options.maxThinkingChars) {
-      return `AI thinking exceeded ${options.maxThinkingChars} characters before emitting final output. Enable Fast Mode to skip extended thinking.`;
+    if (effectiveMaxThinkingChars && thinkBuf.length > effectiveMaxThinkingChars) {
+      return `AI thinking exceeded ${effectiveMaxThinkingChars} characters before emitting final output.`;
     }
-    if (thinkBuf.length >= 2600) {
-      const window = thinkBuf.slice(-3000);
+    if (thinkBuf.length >= 2400) {
+      // Catch full "Thinking Process:" block restart
+      const headNeedle = thinkBuf.slice(0, 260).trim();
+      if (headNeedle.length >= 160 && thinkBuf.indexOf(headNeedle, 400) !== -1) {
+        return "Stopped early because the model restarted the exact same thinking block.";
+      }
+      const window = thinkBuf.slice(-3200);
       const needle = window.slice(-240).trim();
       if (needle.length >= 160) {
         const before = window.slice(0, -240);
@@ -530,7 +627,7 @@ export async function callAiChatStream(options: {
         if (h1 !== -1) {
           const h2 = before.indexOf(needle, h1 + 160);
           if (h2 !== -1) {
-            return "Stopped early because the model repeated the exact same thinking block 3 times in a loop. Keep Fast Mode enabled or use Gemini 2.5 Flash.";
+            return "Stopped early because the model repeated the exact same thinking block 3 times in a loop.";
           }
         }
       }
@@ -578,7 +675,7 @@ export async function callAiChatStream(options: {
         ...(options.presencePenalty !== undefined
           ? { presence_penalty: options.presencePenalty }
           : {}),
-        ...(options.maxTokens ? { num_predict: options.maxTokens } : {}),
+        ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
       },
     });
 
@@ -686,9 +783,14 @@ export async function callAiChatStream(options: {
     ...(isOllama && options.repeatPenalty !== undefined
       ? { repeat_penalty: options.repeatPenalty }
       : {}),
-    ...(options.think === false ? { reasoning_effort: "none" } : {}),
+    ...(options.think === false
+      ? {
+        reasoning_effort: "none",
+        chat_template_kwargs: { enable_thinking: false },
+      }
+      : {}),
     stream: true,
-    ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+    ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
     ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
   };
 
@@ -712,7 +814,7 @@ export async function callAiChatStream(options: {
     }
     const msg = err instanceof Error ? err.message : "Network error";
     throw new Error(
-      `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure Ollama is running.`,
+      `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure your AI server is running.`,
     );
   }
 
@@ -722,6 +824,7 @@ export async function callAiChatStream(options: {
     delete bodyObj.repeat_penalty;
     delete bodyObj.presence_penalty;
     delete bodyObj.reasoning_effort;
+    delete bodyObj.chat_template_kwargs;
     httpRes = await postAiHttpStream({
       url: endpoint,
       headers,
@@ -743,12 +846,18 @@ export async function callAiChatStream(options: {
     const rawJson = await readIncomingText(httpRes.stream);
     const data = JSON.parse(rawJson) as {
       choices?: Array<{
-        message?: { content?: string; reasoning?: string; reasoning_content?: string };
+        message?: {
+          content?: string;
+          reasoning?: string;
+          reasoning_content?: string;
+          thinking?: string;
+        };
       }>;
       model?: string;
     };
     const msg = data.choices?.[0]?.message;
-    const think = msg?.reasoning || msg?.reasoning_content || "";
+    const think =
+      msg?.reasoning || msg?.reasoning_content || msg?.thinking || "";
     const text = msg?.content?.trim() || "";
     if (think && options.onThinking) options.onThinking(think);
     if (!text) {
@@ -799,11 +908,13 @@ export async function callAiChatStream(options: {
             content?: string;
             reasoning?: string;
             reasoning_content?: string;
+            thinking?: string;
           };
           message?: {
             content?: string;
             reasoning?: string;
             reasoning_content?: string;
+            thinking?: string;
           };
         }>;
       };
@@ -812,8 +923,10 @@ export async function callAiChatStream(options: {
       const reasonDelta =
         choice?.delta?.reasoning ??
         choice?.delta?.reasoning_content ??
+        choice?.delta?.thinking ??
         choice?.message?.reasoning ??
-        choice?.message?.reasoning_content;
+        choice?.message?.reasoning_content ??
+        choice?.message?.thinking;
       if (reasonDelta) {
         fullThinking += reasonDelta;
         options.onThinking?.(reasonDelta);
@@ -975,46 +1088,120 @@ export async function ensureNoteText(
   if (text && text !== note.extractedText) {
     await prisma.note
       .update({ where: { id: note.id }, data: { extractedText: text } })
-      .catch(() => {});
+      .catch(() => { });
     return text;
   }
   return note.extractedText || text;
 }
 
+const QUERY_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "without",
+  "that",
+  "this",
+  "from",
+  "what",
+  "when",
+  "where",
+  "which",
+  "how",
+  "why",
+  "can",
+  "you",
+  "help",
+  "explain",
+  "describe",
+  "discuss",
+  "about",
+  "into",
+  "notes",
+  "note",
+  "module",
+  "modules",
+  "subject",
+  "please",
+  "tell",
+  "give",
+  "write",
+  "following",
+  "assignment",
+  "assignments",
+  "question",
+  "questions",
+  "answer",
+  "answers",
+  "solution",
+  "solutions",
+  "related",
+  "respective",
+  "properties",
+  "application",
+  "applications",
+  "numerical",
+  "numericals",
+  "equation",
+  "equations",
+  "structure",
+  "synthesis",
+  "calculate",
+  "define",
+  "determine",
+  "derive",
+  "compare",
+  "contrast",
+  "sheet",
+  "sheets",
+  "given",
+  "any",
+  "all",
+  "number",
+  "average",
+  "value",
+  "values",
+  "example",
+  "examples",
+  "type",
+  "types",
+  "topic",
+  "topics",
+  "unit",
+  "units",
+  "chapter",
+  "list",
+  "state",
+  "short",
+  "brief",
+  "detail",
+  "detailed",
+  "none",
+]);
+
 function tokenizeQuery(q: string): string[] {
-  const stop = new Set([
-    "the",
-    "and",
-    "for",
-    "with",
-    "that",
-    "this",
-    "from",
-    "what",
-    "when",
-    "where",
-    "which",
-    "how",
-    "why",
-    "can",
-    "you",
-    "help",
-    "explain",
-    "about",
-    "into",
-    "notes",
-    "note",
-    "module",
-    "subject",
-    "please",
-    "tell",
-    "give",
-  ]);
-  return q
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of q
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 2 && !stop.has(w));
+    .split(/\s+/)) {
+    if (w.length >= 3 && !QUERY_STOP_WORDS.has(w) && !seen.has(w)) {
+      seen.add(w);
+      out.push(w);
+    }
+  }
+  return out;
+}
+
+function getWordSet(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 2),
+  );
 }
 
 export async function buildSmartTutorContext(options: {
@@ -1036,7 +1223,7 @@ export async function buildSmartTutorContext(options: {
     userId,
     query,
     subjectId,
-    maxNoteChars = 7000,
+    maxNoteChars: explicitMaxNoteChars,
     includeScheduleAndDeadlines = true,
   } = options;
   const now = new Date();
@@ -1075,6 +1262,8 @@ export async function buildSmartTutorContext(options: {
       }),
       getUserAiConfig(userId),
     ]);
+  const maxNoteChars =
+    explicitMaxNoteChars ?? computeAiBudgets(aiConfig.contextWindow).tutorMaterialChars;
 
   // Score subjects automatically against user query
   const scoredSubjects = subjects.map((s) => {
@@ -1142,15 +1331,16 @@ export async function buildSmartTutorContext(options: {
       subjectName: n.subject?.name || null,
     });
     if (text) {
+      const perNoteMax = Math.max(2500, Math.round(maxNoteChars * 0.45));
       // Find best window around matching query tokens if note is long
-      let slice = text.slice(0, 2500);
-      if (text.length > 2500 && tokens.length > 0) {
+      let slice = text.slice(0, perNoteMax);
+      if (text.length > perNoteMax && tokens.length > 0) {
         const lower = text.toLowerCase();
         for (const tok of tokens) {
           const hit = lower.indexOf(tok);
           if (hit !== -1) {
             const start = Math.max(0, hit - 400);
-            slice = text.slice(start, start + 2500);
+            slice = text.slice(start, start + perNoteMax);
             break;
           }
         }
@@ -1179,7 +1369,7 @@ export async function buildSmartTutorContext(options: {
       0,
       Math.ceil(
         (new Date(profile.semesterEndDate).getTime() - now.getTime()) /
-          (1000 * 60 * 60 * 24),
+        (1000 * 60 * 60 * 24),
       ),
     );
     lines.push(`Target Exam Date: ${profile.semesterEndDate.toISOString().slice(0, 10)} (${daysLeft} days left)`);
@@ -1525,40 +1715,91 @@ function extractQuerySpanFromNote(
   noteText: string,
   query: string,
   maxChars: number,
-): { excerpt: string; score: number } {
+  options?: {
+    minDistinctHits?: number;
+    minSegmentHits?: number;
+    excludeTokens?: Set<string>;
+  },
+): { excerpt: string; score: number; distinctHits: number; bestSegmentHits: number } {
   const segments = segmentNoteText(noteText, 600);
-  if (segments.length === 0) return { excerpt: "", score: 0 };
-  if (noteText.length <= maxChars) {
-    return { excerpt: noteText, score: 10 };
+  if (segments.length === 0) {
+    return { excerpt: "", score: 0, distinctHits: 0, bestSegmentHits: 0 };
   }
 
-  const tokens = tokenizeQuery(query);
+  const excluded = options?.excludeTokens;
+  const tokens = tokenizeQuery(query).filter((t) => !excluded?.has(t));
   if (tokens.length === 0) {
-    return { excerpt: noteText.slice(0, maxChars), score: 1 };
+    if (options?.minDistinctHits && options.minDistinctHits > 0) {
+      return { excerpt: "", score: 0, distinctHits: 0, bestSegmentHits: 0 };
+    }
+    return {
+      excerpt: noteText.slice(0, maxChars),
+      score: 1,
+      distinctHits: 0,
+      bestSegmentHits: 0,
+    };
   }
 
   const normQuery = normalizePhrase(query);
+  const fullWordSet = getWordSet(noteText);
+  let docDistinctHits = 0;
+  for (const t of tokens) {
+    if (fullWordSet.has(t)) docDistinctHits++;
+  }
+
+  const minHits = options?.minDistinctHits ?? 1;
+  const minSegHits = options?.minSegmentHits ?? 1;
+  const hasPhraseInDoc =
+    normQuery.length >= 6 && normalizePhrase(noteText).includes(normQuery);
+
+  if (docDistinctHits < minHits && !hasPhraseInDoc) {
+    return {
+      excerpt: "",
+      score: 0,
+      distinctHits: docDistinctHits,
+      bestSegmentHits: 0,
+    };
+  }
+
   const segScores = segments.map((s) => {
     let sc = 0;
     const sNorm = normalizePhrase(s.text);
-    if (normQuery.length >= 6 && sNorm.includes(normQuery)) sc += 25;
+    const hasPhrase = normQuery.length >= 6 && sNorm.includes(normQuery);
+    if (hasPhrase) sc += 25;
+    const words = getWordSet(s.text);
     let hits = 0;
     for (const t of tokens) {
-      if (s.lower.includes(t)) hits++;
+      if (words.has(t)) hits++;
     }
-    sc += hits * 5;
+    sc += hits * 6;
     if (tokens.length >= 2 && hits === tokens.length) sc += 10;
-    return sc;
+    return { sc, hits, hasPhrase };
   });
 
-  // Pick top 2 non-overlapping peak indices and expand ±1 neighbor
+  // Pick top non-overlapping peak indices and expand ±1 neighbor
   const ranked = segScores
-    .map((sc, idx) => ({ sc, idx }))
+    .map((x, idx) => ({ sc: x.sc, hits: x.hits, hasPhrase: x.hasPhrase, idx }))
     .filter((x) => x.sc > 0)
     .sort((a, b) => b.sc - a.sc);
 
-  if (ranked.length === 0) {
-    return { excerpt: "", score: 0 };
+  const bestSegHits = ranked[0]?.hits ?? 0;
+  const bestHasPhrase = ranked[0]?.hasPhrase ?? false;
+  if (ranked.length === 0 || (bestSegHits < minSegHits && !bestHasPhrase)) {
+    return {
+      excerpt: "",
+      score: 0,
+      distinctHits: docDistinctHits,
+      bestSegmentHits: bestSegHits,
+    };
+  }
+
+  if (noteText.length <= maxChars) {
+    return {
+      excerpt: noteText,
+      score: ranked[0].sc,
+      distinctHits: docDistinctHits,
+      bestSegmentHits: bestSegHits,
+    };
   }
 
   const chosenIndices = new Set<number>();
@@ -1591,6 +1832,8 @@ function extractQuerySpanFromNote(
   return {
     excerpt: clampSpanText(parts, maxChars),
     score: ranked[0].sc,
+    distinctHits: docDistinctHits,
+    bestSegmentHits: bestSegHits,
   };
 }
 
@@ -1667,6 +1910,7 @@ export async function buildCourseStudyContext(options: {
   moduleId?: string | null;
   topicId?: string | null;
   maxMaterialChars?: number;
+  strictQueryMatch?: boolean;
 }): Promise<CourseStudyContext> {
   const {
     userId,
@@ -1674,7 +1918,8 @@ export async function buildCourseStudyContext(options: {
     subjectId: reqSubjectId,
     moduleId: reqModuleId,
     topicId: reqTopicId,
-    maxMaterialChars = 6200,
+    maxMaterialChars: explicitMaxMaterialChars,
+    strictQueryMatch = false,
   } = options;
 
   const [subjects, allNotes, aiConfig] = await Promise.all([
@@ -1695,6 +1940,8 @@ export async function buildCourseStudyContext(options: {
     }),
     getUserAiConfig(userId),
   ]);
+  const maxMaterialChars =
+    explicitMaxMaterialChars ?? computeAiBudgets(aiConfig.contextWindow).tutorMaterialChars;
 
   // Resolve target topic/module/subject cleanly (explicit IDs take top priority)
   let activeSubject =
@@ -1762,20 +2009,46 @@ export async function buildCourseStudyContext(options: {
 
   if (activeSubject && !activeModule && queryTokens.length > 0) {
     let bestModScore = 0;
+    let bestDistinctModHits = 0;
+    const explicitModMatch = query.match(/\bmodule\s*[-:#]?\s*(\d+)\b/i);
+    const explicitModNum = explicitModMatch ? explicitModMatch[1] : null;
+
     for (const m of activeSubject.modules) {
       let sc = 0;
-      const mText = m.name.toLowerCase();
-      for (const tok of queryTokens) {
-        if (mText.includes(tok)) sc += 10;
-      }
-      for (const t of m.topics) {
-        const tText = t.name.toLowerCase();
-        for (const tok of queryTokens) {
-          if (tText.includes(tok)) sc += 6;
+      const matchedModTokens = new Set<string>();
+      const mWords = getWordSet(m.name);
+      if (explicitModNum) {
+        const modNum = extractModNumHint(m.name);
+        if (modNum && modNum === explicitModNum) {
+          sc += 30;
+          matchedModTokens.add(`mod:${modNum}`);
         }
       }
-      if (sc > bestModScore) {
+      for (const tok of queryTokens) {
+        if (mWords.has(tok)) {
+          sc += 10;
+          matchedModTokens.add(tok);
+        }
+      }
+      for (const t of m.topics) {
+        const tWords = getWordSet(t.name);
+        for (const tok of queryTokens) {
+          if (tWords.has(tok)) {
+            sc += 6;
+            matchedModTokens.add(tok);
+          }
+        }
+      }
+      const requiredScore = strictQueryMatch ? 14 : 6;
+      const requiredHits = strictQueryMatch && queryTokens.length >= 2 ? 2 : 1;
+      if (
+        sc >= requiredScore &&
+        matchedModTokens.size >= requiredHits &&
+        (sc > bestModScore ||
+          (sc === bestModScore && matchedModTokens.size > bestDistinctModHits))
+      ) {
         bestModScore = sc;
+        bestDistinctModHits = matchedModTokens.size;
         activeModule = m;
       }
     }
@@ -1881,9 +2154,15 @@ export async function buildCourseStudyContext(options: {
   }> = [];
 
   const targetModNum = activeModule ? extractModNumHint(activeModule.name) : null;
+  const subjectWords = activeSubject
+    ? getWordSet(`${activeSubject.name} ${activeSubject.code || ""}`)
+    : new Set<string>();
+  const effectiveQueryTokens = strictQueryMatch
+    ? queryTokens.filter((t) => !subjectWords.has(t))
+    : queryTokens;
   const searchTerms = activeTopic
     ? significantTokens(activeTopic.name)
-    : queryTokens;
+    : effectiveQueryTokens;
 
   for (const n of candidateNotes.slice(0, 12)) {
     const text = await ensureNoteText(n);
@@ -1932,7 +2211,7 @@ export async function buildCourseStudyContext(options: {
           targetNoteItem.text,
           activeTopic.startPage,
           endP,
-          Math.min(remainingBudget, 5400),
+          Math.min(remainingBudget, Math.round(maxMaterialChars * 0.88)),
         );
         if (pageExcerpt) {
           openedNotes.push({
@@ -1952,8 +2231,8 @@ export async function buildCourseStudyContext(options: {
     if (excerptBlocks.length === 0) {
       const nextTopicNames = activeModule
         ? activeModule.topics
-            .slice((topicMeta?.index ?? 0) + 1)
-            .map((t) => t.name)
+          .slice((topicMeta?.index ?? 0) + 1)
+          .map((t) => t.name)
         : [];
 
       for (const item of loadedNotes.slice(0, 2)) {
@@ -1963,7 +2242,7 @@ export async function buildCourseStudyContext(options: {
           noteText: cleanPdfWhitespace(item.text),
           topicName: activeTopic.name,
           nextTopics: nextTopicNames,
-          maxChars: Math.min(remainingBudget, 4800),
+          maxChars: Math.min(remainingBudget, Math.round(maxMaterialChars * 0.8)),
           allowFastModelFallback:
             allowFastFallback && excerptBlocks.length === 0,
         });
@@ -1983,14 +2262,33 @@ export async function buildCourseStudyContext(options: {
       }
     }
   } else {
+    const minNoteHits =
+      strictQueryMatch && effectiveQueryTokens.length >= 2
+        ? 2
+        : strictQueryMatch && effectiveQueryTokens.length >= 1
+          ? 1
+          : 1;
+    const minSegHits = strictQueryMatch && effectiveQueryTokens.length >= 2 ? 2 : 1;
     for (const item of loadedNotes.slice(0, 3)) {
       if (remainingBudget < 500) break;
-      const { excerpt, score } = extractQuerySpanFromNote(
-        item.text,
-        query,
-        Math.min(remainingBudget, 3200),
-      );
-      if (excerpt && (score > 0 || excerptBlocks.length === 0)) {
+      const { excerpt, score, distinctHits, bestSegmentHits } =
+        extractQuerySpanFromNote(
+          item.text,
+          query,
+          Math.min(remainingBudget, Math.round(maxMaterialChars * 0.55)),
+          {
+            minDistinctHits: strictQueryMatch ? minNoteHits : 0,
+            minSegmentHits: strictQueryMatch ? minSegHits : 1,
+            excludeTokens: strictQueryMatch ? subjectWords : undefined,
+          },
+        );
+      if (
+        excerpt &&
+        (score > 0 || (!strictQueryMatch && excerptBlocks.length === 0)) &&
+        (!strictQueryMatch ||
+          (distinctHits >= minNoteHits && bestSegmentHits >= minSegHits) ||
+          score >= 25)
+      ) {
         openedNotes.push({
           id: item.note.id,
           title: item.note.title,
@@ -2008,22 +2306,22 @@ export async function buildCourseStudyContext(options: {
   return {
     subject: activeSubject
       ? {
-          id: activeSubject.id,
-          name: activeSubject.name,
-          code: activeSubject.code,
-        }
+        id: activeSubject.id,
+        name: activeSubject.name,
+        code: activeSubject.code,
+      }
       : null,
     module: activeModule
       ? {
-          id: activeModule.id,
-          name: activeModule.name,
-          topics: activeModule.topics.map((t) => ({
-            id: t.id,
-            name: t.name,
-            isCompleted: t.isCompleted,
-            order: t.order,
-          })),
-        }
+        id: activeModule.id,
+        name: activeModule.name,
+        topics: activeModule.topics.map((t) => ({
+          id: t.id,
+          name: t.name,
+          isCompleted: t.isCompleted,
+          order: t.order,
+        })),
+      }
       : null,
     topic: topicMeta,
     prevTopic,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
+import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   Layers,
@@ -46,6 +47,7 @@ import {
 } from "@/components/ui/dialog";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
+import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn, formatDate, formatDuration } from "@/lib/utils";
 import { StudyHeroEmblem, OrbitalIllustration } from "@/components/ui/study-emblem";
 import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
@@ -123,6 +125,7 @@ interface MockExam {
 }
 
 export default function PracticePage() {
+  const { aiEnabled, loaded: aiStatusLoaded } = useAiStatus();
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
   const [samplePapers, setSamplePapers] = useState<SamplePaper[]>([]);
@@ -577,6 +580,21 @@ export default function PracticePage() {
     setCopiedPaper(true);
     toast.success("Exam paper copied to clipboard");
     setTimeout(() => setCopiedPaper(false), 2000);
+  }
+
+  if (aiStatusLoaded && !aiEnabled) {
+    return (
+      <div className="studio-shell max-w-xl mx-auto mt-10 p-8 text-center space-y-3">
+        <Layers className="h-9 w-9 text-muted-foreground mx-auto" />
+        <h2 className="text-lg font-semibold">Practice Studio Is Disabled</h2>
+        <p className="text-sm text-muted-foreground">
+          AI flashcard and mock exam generation are turned off in Settings.
+        </p>
+        <Button size="sm" variant="glow" asChild>
+          <Link href="/settings">Enable AI in Settings</Link>
+        </Button>
+      </div>
+    );
   }
 
   return (

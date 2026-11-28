@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
 
     const briefing = {
       layoutMode,
-      headline: parsed.headline?.trim() || "Today's Adaptive Study Cockpit",
+      headline: parsed.headline?.trim() || "Today's Study Briefing",
       summary:
         parsed.summary ||
         "Prioritized your workspace based on upcoming deadlines and classes.",

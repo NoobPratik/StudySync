@@ -53,6 +53,7 @@ import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
 import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
+import { useAiStatus } from "@/hooks/use-ai-status";
 import { readSseStream } from "@/lib/sse-client";
 import {
   cn,
@@ -195,6 +196,7 @@ export default function DeadlinesPage() {
 
   const aiElapsed = useElapsedSeconds(helperLoading || waParsing);
   const { upsertExternalTask } = useBackgroundAi();
+  const { aiEnabled } = useAiStatus();
 
   const loadData = useCallback(async () => {
     try {
@@ -724,19 +726,30 @@ export default function DeadlinesPage() {
         <div>
           <StudyHeroEmblem icon={Target} eyebrow="Submissions & Exams" accentColor="amber" />
           <h1 className="text-2xl sm:text-3xl font-bold">
-            Deadlines & <span className="gradient-text">Assignment Solver</span>
+            {aiEnabled ? (
+              <>
+                Deadlines &amp; <span className="gradient-text">Assignment Solver</span>
+              </>
+            ) : (
+              <>
+                Deadlines &amp; <span className="gradient-text">Submissions</span>
+              </>
+            )}
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Track exams & assignments, parse WhatsApp exports, and generate
-            submission-ready answers grounded in your notes
+            {aiEnabled
+              ? "Track exams & assignments, parse WhatsApp exports, and generate submission-ready answers grounded in your notes"
+              : "Track upcoming assignments, lab exams, mid-sems, and project deadlines"}
           </p>
         </div>
         <div className="flex items-center gap-2.5 flex-wrap">
           <AiLogsButton />
-          <Button variant="outline" onClick={() => setWaOpen(true)}>
-            <MessageSquareText className="h-4 w-4 text-emerald-400" />
-            WhatsApp Import
-          </Button>
+          {aiEnabled && (
+            <Button variant="outline" onClick={() => setWaOpen(true)}>
+              <MessageSquareText className="h-4 w-4 text-emerald-400" />
+              WhatsApp Import
+            </Button>
+          )}
           <Button variant="glow" onClick={openNew}>
             <Plus className="h-4 w-4" />
             New Deadline
@@ -802,8 +815,16 @@ export default function DeadlinesPage() {
               <div className="space-y-1">
                 <h3 className="text-lg font-semibold">No deadlines found</h3>
                 <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  Use <span className="text-foreground font-medium">WhatsApp Import</span> or{" "}
-                  <span className="text-foreground font-medium">New Deadline</span> in the top bar to track upcoming submissions, lab exams, and quizzes.
+                  {aiEnabled ? (
+                    <>
+                      Use <span className="text-foreground font-medium">WhatsApp Import</span> or{" "}
+                      <span className="text-foreground font-medium">New Deadline</span> in the top bar to track upcoming submissions, lab exams, and quizzes.
+                    </>
+                  ) : (
+                    <>
+                      Click <span className="text-foreground font-medium">New Deadline</span> in the top bar to track upcoming submissions, lab exams, and quizzes.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -909,14 +930,16 @@ export default function DeadlinesPage() {
                         </div>
 
                         <div className="flex items-center gap-1.5">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-8 text-xs text-accent border-primary/40 hover:bg-primary/15"
-                            onClick={() => openSolver(d)}
-                          >
-                            <Sparkles className="h-3.5 w-3.5 text-primary" /> AI Solve
-                          </Button>
+                          {aiEnabled && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs text-accent border-primary/40 hover:bg-primary/15"
+                              onClick={() => openSolver(d)}
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-primary" /> AI Solve
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon"
@@ -1616,11 +1639,14 @@ export default function DeadlinesPage() {
                   <div className="flex flex-col items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
                     <Loader2 className="h-6 w-6 animate-spin text-primary" />
                     <span>
-                      Searching notes{useWebSearch ? " & web" : ""} and writing
-                      full detailed answer... ({aiElapsed}s)
+                      {helperThinking.length > 0
+                        ? `Model reasoning in progress (${helperThinking.length} chars) — waiting for final answer... (${aiElapsed}s)`
+                        : `Waiting for model response... (${aiElapsed}s)`}
                     </span>
                     <span className="text-xs opacity-70">
-                      Streaming tokens live as soon as the model starts
+                      {helperThinking.length > 0
+                        ? "Thinking tokens are streaming actively from your model"
+                        : "Prefilling prompt and loading model weights; tokens stream live as soon as generation starts"}
                     </span>
                   </div>
                 ) : (

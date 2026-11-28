@@ -35,46 +35,87 @@ import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
 
 const AI_PRESETS = [
   {
-    label: "Groq (Free Cloud & Fast)",
+    label: "Colibri (Local GPU+RAM)",
+    baseUrl: "http://127.0.0.1:8000/v1",
+    model: "qwen36-35b-a3b",
+    fastModel: "",
+    contextWindow: 65536,
+    timeoutSeconds: 420,
+    hint: "Colibri OpenAI-compatible server (`coli serve`) with hybrid GPU+RAM+SSD offloading.",
+  },
+  {
+    label: "llama.cpp Server (Local MoE)",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    model: "Qwen3.6-35B-A3B",
+    fastModel: "",
+    contextWindow: 65536,
+    timeoutSeconds: 360,
+    hint: "llama-server with `--n-cpu-moe` for keeping MoE experts in system RAM.",
+  },
+  {
+    label: "Ollama (Local)",
+    baseUrl: "http://localhost:11434/v1",
+    model: "qwen3.5:9b",
+    fastModel: "",
+    contextWindow: 32768,
+    timeoutSeconds: 300,
+    hint: "Ollama local daemon — leave Fast Model blank to use your primary model for everything, or set a lighter model.",
+  },
+  {
+    label: "Groq (Fast Cloud)",
     baseUrl: "https://api.groq.com/openai/v1",
     model: "llama-3.3-70b-versatile",
     fastModel: "llama-3.1-8b-instant",
+    contextWindow: 131072,
     timeoutSeconds: 60,
     hint: "Free tier at console.groq.com — ultra-fast cloud inference.",
   },
   {
-    label: "Gemini (Free Tier)",
+    label: "Gemini (Cloud)",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-2.5-flash",
     fastModel: "gemini-2.5-flash-lite",
+    contextWindow: 262144,
     timeoutSeconds: 90,
-    hint: "Free API key at aistudio.google.com.",
+    hint: "API key at aistudio.google.com with large context budgets.",
   },
   {
-    label: "OpenRouter (Free Models)",
+    label: "OpenRouter (Cloud)",
     baseUrl: "https://openrouter.ai/api/v1",
-    model: "meta-llama/llama-3.3-70b-instruct:free",
-    fastModel: "google/gemma-3-4b-it:free",
+    model: "qwen/qwen3.6-plus:free",
+    fastModel: "",
+    contextWindow: 131072,
     timeoutSeconds: 120,
-    hint: "Free :free models at openrouter.ai.",
-  },
-  {
-    label: "Ollama (Local 8GB VRAM)",
-    baseUrl: "http://localhost:11434/v1",
-    model: "qwen3.5:9b",
-    fastModel: "qwen3.5:4b",
-    timeoutSeconds: 300,
-    hint: "Uses 9B for tutoring/assignments and 4B for quick topic extraction.",
+    hint: "Cloud aggregator at openrouter.ai.",
   },
   {
     label: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
     model: "gpt-4o",
     fastModel: "gpt-4o-mini",
+    contextWindow: 131072,
     timeoutSeconds: 120,
     hint: "Requires an OpenAI API key.",
   },
 ];
+
+const CONTEXT_WINDOW_PRESETS = [
+  { label: "16K", value: 16384 },
+  { label: "32K", value: 32768 },
+  { label: "64K", value: 65536 },
+  { label: "128K", value: 131072 },
+  { label: "256K", value: 262144 },
+];
+
+function previewDynamicBudgets(contextWindow: number) {
+  const ctx = Math.max(4096, Math.min(2097152, Math.round(contextWindow || 32768)));
+  const scale = ctx / 32768;
+  const clamp = (val: number, min: number, max: number) =>
+    Math.round(Math.max(min, Math.min(max, val)));
+  const extractChunkChars = clamp(6200 * Math.min(scale, 3.2), 4000, 20000);
+  const tutorMaterialChars = clamp(6800 * Math.min(scale, 3.5), 4200, 24000);
+  return { extractChunkChars, tutorMaterialChars };
+}
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -100,17 +141,22 @@ export default function SettingsPage() {
   const [shortBreakMinutes, setShortBreakMinutes] = useState(5);
   const [longBreakMinutes, setLongBreakMinutes] = useState(15);
 
+  const [aiEnabled, setAiEnabled] = useState(true);
   const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
   const [apiKey, setApiKey] = useState("");
   const [maskedApiKey, setMaskedApiKey] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
   const [model, setModel] = useState("qwen3.5:9b");
   const [fastModel, setFastModel] = useState("");
+  const [contextWindow, setContextWindow] = useState(32768);
   const [timeoutSeconds, setTimeoutSeconds] = useState(300);
   const [customInstructions, setCustomInstructions] = useState("");
   const [temperature, setTemperature] = useState(0.4);
   const [debugMode, setDebugMode] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelMeta, setModelMeta] = useState<
+    Record<string, { contextWindow?: number }>
+  >({});
   const [pickingFor, setPickingFor] = useState<"primary" | "fast">("primary");
 
   const [savingAi, setSavingAi] = useState(false);
@@ -151,9 +197,11 @@ export default function SettingsPage() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data?.config) return;
+        setAiEnabled(data.config.aiEnabled !== false);
         setBaseUrl(data.config.baseUrl || "http://localhost:11434/v1");
         setModel(data.config.model || "qwen3.5:9b");
         setFastModel(data.config.fastModel || "");
+        setContextWindow(data.config.contextWindow ?? 32768);
         setTimeoutSeconds(data.config.timeoutSeconds ?? 300);
         setHasApiKey(Boolean(data.config.hasApiKey));
         setMaskedApiKey(data.config.maskedApiKey || "");
@@ -189,14 +237,21 @@ export default function SettingsPage() {
     };
   }, []);
 
-  async function saveAiConfig(e?: React.FormEvent) {
+  async function saveAiConfig(e?: React.FormEvent, overrideAiEnabled?: boolean) {
     if (e) e.preventDefault();
     setSavingAi(true);
+    const nextAiEnabled =
+      overrideAiEnabled !== undefined ? overrideAiEnabled : aiEnabled;
     try {
       const payload: Record<string, unknown> = {
+        aiEnabled: nextAiEnabled,
         baseUrl: baseUrl.trim(),
         model: model.trim(),
         fastModel: fastModel.trim() || null,
+        contextWindow: Math.max(
+          4096,
+          Math.min(2097152, Math.round(Number(contextWindow) || 32768)),
+        ),
         timeoutSeconds: Math.max(30, Math.min(900, Number(timeoutSeconds) || 300)),
         customInstructions: customInstructions.trim() || null,
         temperature: Number(temperature) || 0.4,
@@ -217,7 +272,13 @@ export default function SettingsPage() {
       setMaskedApiKey(json.config?.maskedApiKey || "");
       setApiKey("");
       window.dispatchEvent(new CustomEvent("ai-config-updated"));
-      toast.success("AI multi-model configuration saved");
+      toast.success(
+        overrideAiEnabled !== undefined
+          ? nextAiEnabled
+            ? "AI features enabled"
+            : "AI features disabled — running in Notes & Deadlines mode"
+          : "AI multi-model configuration saved",
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save AI config");
     } finally {
@@ -241,6 +302,7 @@ export default function SettingsPage() {
       if (!res.ok) throw new Error(json.error || "Could not fetch models");
       const list: string[] = json.models || [];
       setAvailableModels(list);
+      setModelMeta(json.modelMeta || {});
       toast.success(
         list.length > 0
           ? `Found ${list.length} model(s)`
@@ -428,13 +490,49 @@ export default function SettingsPage() {
             <Badge>Dual-Tier Routing</Badge>
           </div>
           <CardDescription>
-            Use a larger model (e.g. 9B) for Study Tutor & Assignment Solutions,
-            and an optional fast smaller model (e.g. 4B) for Topic Extraction,
-            Auto-Categorizing & WhatsApp parsing.
+            Connect any OpenAI-compatible runtime (Colibri, llama.cpp, Ollama,
+            vLLM, Groq, Gemini, OpenRouter, or OpenAI). Context budgets, chunk
+            sizes, and token caps automatically scale from your model&apos;s
+            configured context window.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={saveAiConfig} className="space-y-4">
+            {/* Master AI Features Toggle */}
+            <label
+              htmlFor="ai-master-enabled"
+              className={`flex items-center justify-between gap-4 rounded-xl border p-3.5 cursor-pointer transition-colors ${
+                aiEnabled
+                  ? "border-primary/40 bg-primary/10"
+                  : "border-glass-border bg-muted/40"
+              }`}
+            >
+              <div className="space-y-0.5 text-xs">
+                <p className="font-semibold text-foreground">
+                  {aiEnabled
+                    ? "AI Features Enabled"
+                    : "AI Features Disabled (Notes & Deadlines Mode)"}
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  {aiEnabled
+                    ? "AI Tutor, Practice Studio, Assignment Solver, WhatsApp/Timetable import, Topic Extraction, and AI Optimize are active."
+                    : "All AI endpoints and tabs are hidden so you can use StudySync purely for manual notes, syllabus, calendar, focus timer, and deadline tracking."}
+                </p>
+              </div>
+              <input
+                id="ai-master-enabled"
+                type="checkbox"
+                checked={aiEnabled}
+                onChange={(e) => {
+                  const nextVal = e.target.checked;
+                  setAiEnabled(nextVal);
+                  saveAiConfig(undefined, nextVal);
+                }}
+                className="h-4.5 w-4.5 rounded accent-primary cursor-pointer shrink-0"
+              />
+            </label>
+
+            <div className={!aiEnabled ? "opacity-50 pointer-events-none space-y-4" : "space-y-4"}>
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">
                 Quick Provider Presets
@@ -450,6 +548,7 @@ export default function SettingsPage() {
                       setBaseUrl(p.baseUrl);
                       setModel(p.model);
                       setFastModel(p.fastModel);
+                      setContextWindow(p.contextWindow);
                       setTimeoutSeconds(p.timeoutSeconds);
                       toast.info(p.hint);
                     }}
@@ -492,7 +591,7 @@ export default function SettingsPage() {
                 </div>
                 <Input
                   id="ai-model"
-                  placeholder="qwen3.5:9b"
+                  placeholder="e.g. qwen36-35b-a3b or qwen3.5:9b"
                   value={model}
                   onFocus={() => setPickingFor("primary")}
                   onChange={(e) => setModel(e.target.value)}
@@ -504,12 +603,12 @@ export default function SettingsPage() {
                 <div className="flex items-center justify-between">
                   <Label htmlFor="ai-fast-model" className="flex items-center gap-1">
                     <Zap className="h-3.5 w-3.5 text-amber-400" />
-                    Fast Model (Extraction & Sorting)
+                    Fast Model (Extraction &amp; Sorting)
                   </Label>
                 </div>
                 <Input
                   id="ai-fast-model"
-                  placeholder="qwen3.5:4b (optional)"
+                  placeholder="Optional (defaults to Primary Model)"
                   value={fastModel}
                   onFocus={() => setPickingFor("fast")}
                   onChange={(e) => setFastModel(e.target.value)}
@@ -531,11 +630,20 @@ export default function SettingsPage() {
                     <button
                       key={m}
                       type="button"
-                      onClick={() =>
-                        pickingFor === "primary"
-                          ? setModel(m)
-                          : setFastModel(m)
-                      }
+                      onClick={() => {
+                        if (pickingFor === "primary") {
+                          setModel(m);
+                          const detectedCtx = modelMeta[m]?.contextWindow;
+                          if (detectedCtx && detectedCtx >= 4096) {
+                            setContextWindow(detectedCtx);
+                            toast.info(
+                              `Detected ${Math.round(detectedCtx / 1024)}K context window for ${m}`,
+                            );
+                          }
+                        } else {
+                          setFastModel(m);
+                        }
+                      }}
                       className={`text-[11px] px-2 py-0.5 rounded border cursor-pointer transition-colors ${
                         (pickingFor === "primary" ? model : fastModel) === m
                           ? "bg-primary/25 border-primary text-primary"
@@ -543,43 +651,89 @@ export default function SettingsPage() {
                       }`}
                     >
                       {m}
+                      {modelMeta[m]?.contextWindow
+                        ? ` (${Math.round(modelMeta[m].contextWindow! / 1024)}K)`
+                        : ""}
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="ai-key">
-                  API Key{" "}
-                  <span className="text-xs text-muted-foreground font-normal">
-                    (optional for Ollama)
-                  </span>
-                </Label>
-                <Input
-                  id="ai-key"
-                  type="password"
-                  placeholder={
-                    hasApiKey
-                      ? `Saved (${maskedApiKey}) — type to replace`
-                      : "Leave empty for Ollama, or paste API key"
-                  }
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                />
+            <div className="rounded-xl border border-glass-border bg-muted/25 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="space-y-0.5">
+                  <Label htmlFor="ai-context-window" className="text-xs font-semibold">
+                    Model Context Window (Tokens)
+                  </Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Dynamically scales extraction chunk size (~
+                    {(previewDynamicBudgets(contextWindow).extractChunkChars / 1000).toFixed(1)}k
+                    {" "}chars), tutor material excerpts (~
+                    {(previewDynamicBudgets(contextWindow).tutorMaterialChars / 1000).toFixed(1)}k
+                    {" "}chars), and response limits.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {CONTEXT_WINDOW_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.value}
+                      type="button"
+                      size="sm"
+                      variant={contextWindow === preset.value ? "default" : "outline"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => setContextWindow(preset.value)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
               </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="ai-timeout">Request Timeout (sec)</Label>
-                <Input
-                  id="ai-timeout"
-                  type="number"
-                  min={30}
-                  max={900}
-                  value={timeoutSeconds}
-                  onChange={(e) => setTimeoutSeconds(Number(e.target.value))}
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+                <div className="space-y-1.5">
+                  <Label htmlFor="ai-context-window" className="text-xs text-muted-foreground">
+                    Custom Context Tokens
+                  </Label>
+                  <Input
+                    id="ai-context-window"
+                    type="number"
+                    min={4096}
+                    max={2097152}
+                    step={4096}
+                    value={contextWindow}
+                    onChange={(e) => setContextWindow(Number(e.target.value))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ai-timeout" className="text-xs text-muted-foreground">
+                    Request Timeout (sec)
+                  </Label>
+                  <Input
+                    id="ai-timeout"
+                    type="number"
+                    min={30}
+                    max={900}
+                    value={timeoutSeconds}
+                    onChange={(e) => setTimeoutSeconds(Number(e.target.value))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ai-key" className="text-xs text-muted-foreground">
+                    API Key{" "}
+                    <span className="font-normal">(optional for local servers)</span>
+                  </Label>
+                  <Input
+                    id="ai-key"
+                    type="password"
+                    placeholder={
+                      hasApiKey
+                        ? `Saved (${maskedApiKey}) — replace`
+                        : "Leave empty for local, or paste key"
+                    }
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                  />
+                </div>
               </div>
             </div>
 
@@ -630,10 +784,11 @@ export default function SettingsPage() {
                   When enabled, AI Tutor, Assignment Solver, Timetable Importer,
                   and Study Planner display live model thinking tokens instead
                   of only a loading spinner so you can inspect reasoning or slow
-                  Ollama runs in real time.
+                  model runs in real time.
                 </p>
               </div>
             </label>
+            </div>
 
             {testReply && (
               <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300 flex items-start gap-2">

@@ -4,8 +4,10 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import {
   callAiChat,
+  computeAiBudgets,
   ensureNoteText,
   extractJsonFromAi,
+  getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 
@@ -162,19 +164,23 @@ export async function POST(request: NextRequest) {
           .map((m) => m.name)
       : [];
 
-    const hydratedNotes = await Promise.all(
-      notes.map(async (n) => {
-        const text = await ensureNoteText(n);
-        return { ...n, text };
-      }),
-    );
+    const [cfg, hydratedNotes] = await Promise.all([
+      getUserAiConfig(user.id),
+      Promise.all(
+        notes.map(async (n) => {
+          const text = await ensureNoteText(n);
+          return { ...n, text };
+        }),
+      ),
+    ]);
 
+    const budgets = computeAiBudgets(cfg.contextWindow);
     const validNotes = hydratedNotes.filter(
       (n): n is typeof n & { text: string } => Boolean(n.text?.trim()),
     );
     const perNoteBudget = Math.max(
       1800,
-      Math.floor(5500 / Math.max(1, validNotes.length)),
+      Math.floor(budgets.flashcardNotesChars / Math.max(1, validNotes.length)),
     );
 
     const noteContent = validNotes

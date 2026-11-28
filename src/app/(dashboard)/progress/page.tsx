@@ -54,6 +54,7 @@ import {
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { cn, formatDate } from "@/lib/utils";
+import { useAiStatus } from "@/hooks/use-ai-status";
 
 interface TopicItem {
   id: string;
@@ -98,6 +99,7 @@ const SUBJECT_COLORS = [
 
 export default function ProgressPage() {
   const router = useRouter();
+  const { aiEnabled } = useAiStatus();
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [semesterEndDate, setSemesterEndDate] = useState<string | null>(null);
@@ -156,7 +158,7 @@ export default function ProgressPage() {
     setExpandedSubjects((prev) => {
       const next = { ...prev };
       for (const s of list) {
-        if (next[s.id] === undefined) next[s.id] = true;
+        if (next[s.id] === undefined) next[s.id] = false;
       }
       return next;
     });
@@ -165,9 +167,7 @@ export default function ProgressPage() {
       for (const s of list) {
         for (const m of s.modules) {
           if (next[m.id] === undefined) {
-            const allDone =
-              m.topics.length > 0 && m.topics.every((t) => t.isCompleted);
-            next[m.id] = !allDone;
+            next[m.id] = false;
           }
         }
       }
@@ -712,10 +712,12 @@ export default function ProgressPage() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <AiLogsButton />
-          <Button variant="outline" size="sm" onClick={generateStudyPlan}>
-            <Sparkles className="h-4 w-4 text-primary" />
-            AI Study Plan
-          </Button>
+          {aiEnabled && (
+            <Button variant="outline" size="sm" onClick={generateStudyPlan}>
+              <Sparkles className="h-4 w-4 text-primary" />
+              AI Study Plan
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -868,7 +870,7 @@ export default function ProgressPage() {
             }
             const subPct =
               subTotal > 0 ? Math.round((subDone / subTotal) * 100) : 0;
-            const expanded = expandedSubjects[sub.id] ?? true;
+            const expanded = expandedSubjects[sub.id] ?? false;
             const subNotesCount = notes.filter(
               (n) => n.subjectId === sub.id,
             ).length;
@@ -916,7 +918,7 @@ export default function ProgressPage() {
                       <div className="w-24 hidden lg:block">
                         <Progress value={subPct} />
                       </div>
-                      {subNotesCount > 0 && (
+                      {aiEnabled && subNotesCount > 0 && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -966,7 +968,7 @@ export default function ProgressPage() {
                             : 0;
                         const isModComplete =
                           modTotal > 0 && modDone === modTotal;
-                        const modExpanded = expandedModules[mod.id] ?? true;
+                        const modExpanded = expandedModules[mod.id] ?? false;
 
                         const firstUncompletedId = mod.topics.find(
                           (t) => !t.isCompleted,
@@ -1198,26 +1200,28 @@ export default function ProgressPage() {
 
                                         {!isEditing && (
                                           <div className="flex items-center gap-1 shrink-0 mt-0.5">
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                explainTopicWithAi(
-                                                  sub.id,
-                                                  mod.id,
-                                                  topic.id,
-                                                )
-                                              }
-                                              className={cn(
-                                                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                                                isNextUp
-                                                  ? "bg-primary/20 text-primary hover:bg-primary/30"
-                                                  : "text-accent hover:text-primary hover:bg-primary/10",
-                                              )}
-                                              title="Explain this topic from your PDF notes"
-                                            >
-                                              <Bot className="h-3 w-3" />
-                                              <span>Explain</span>
-                                            </button>
+                                            {aiEnabled && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  explainTopicWithAi(
+                                                    sub.id,
+                                                    mod.id,
+                                                    topic.id,
+                                                  )
+                                                }
+                                                className={cn(
+                                                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                                                  isNextUp
+                                                    ? "bg-primary/20 text-primary hover:bg-primary/30"
+                                                    : "text-accent hover:text-primary hover:bg-primary/10",
+                                                )}
+                                                title="Explain this topic from your PDF notes"
+                                              >
+                                                <Bot className="h-3 w-3" />
+                                                <span>Explain</span>
+                                              </button>
+                                            )}
 
                                             {topicFilter === "ALL" && (
                                               <div className="hidden sm:flex items-center opacity-0 group-hover:opacity-100 transition-opacity">

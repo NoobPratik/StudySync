@@ -51,6 +51,7 @@ import {
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { readSseStream } from "@/lib/sse-client";
+import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn } from "@/lib/utils";
 
 interface TopicItem {
@@ -135,6 +136,7 @@ function parseMeta(raw?: string | null): MessageMetadata {
 function ChatWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { aiEnabled, loaded: aiStatusLoaded } = useAiStatus();
 
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -866,6 +868,22 @@ function ChatWorkspace() {
   );
 
   const messages = activeThread?.messages || [];
+
+  if (aiStatusLoaded && !aiEnabled) {
+    return (
+      <div className="studio-shell max-w-xl mx-auto mt-10 p-8 text-center space-y-3">
+        <Bot className="h-9 w-9 text-muted-foreground mx-auto" />
+        <h2 className="text-lg font-semibold">AI Tutor Is Disabled</h2>
+        <p className="text-sm text-muted-foreground">
+          AI features are turned off so StudySync runs purely for Notes,
+          Calendar, and Deadlines management.
+        </p>
+        <Button size="sm" variant="glow" onClick={() => router.push("/settings")}>
+          Enable AI in Settings
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div

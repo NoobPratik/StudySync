@@ -54,6 +54,7 @@ import {
   useBackgroundAi,
   useBackgroundExtraction,
 } from "@/components/background-extraction-provider";
+import { useAiStatus } from "@/hooks/use-ai-status";
 
 interface Subject {
   id: string;
@@ -150,6 +151,7 @@ export default function NotesPage() {
   const [creatingSubjects, setCreatingSubjects] = useState(false);
 
   // AI loading flags
+  const { aiEnabled } = useAiStatus();
   const { startBatchExtraction, startExtraction, isRunning: isExtractingAny } =
     useBackgroundExtraction();
   const { startAiTask } = useBackgroundAi();
@@ -524,21 +526,23 @@ export default function NotesPage() {
 
         <div className="flex items-center gap-2 flex-wrap">
           <AiLogsButton />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleAiCategorize}
-            disabled={categorizing}
-          >
-            {categorizing ? (
-              <Loader2 className="h-4 w-4 animate-spin text-primary" />
-            ) : (
-              <Wand2 className="h-4 w-4 text-primary" />
-            )}
-            {categorizing
-              ? `Categorizing (${aiElapsed}s)`
-              : "AI Auto-Categorize"}
-          </Button>
+          {aiEnabled && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleAiCategorize}
+              disabled={categorizing}
+            >
+              {categorizing ? (
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+              ) : (
+                <Wand2 className="h-4 w-4 text-primary" />
+              )}
+              {categorizing
+                ? `Categorizing (${aiElapsed}s)`
+                : "AI Auto-Categorize"}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -871,15 +875,21 @@ export default function NotesPage() {
                             </div>
 
                             <div className="flex items-center justify-between pt-1.5 border-t border-glass-border/40">
-                              <button
-                                onClick={() => handleExtractTopics(note)}
-                                disabled={isExtractingAny}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
-                                title="AI: Extract Modules & Topics into Progress Tracker"
-                              >
-                                <Sparkles className="h-3 w-3" />
-                                Extract Topics
-                              </button>
+                              {aiEnabled ? (
+                                <button
+                                  onClick={() => handleExtractTopics(note)}
+                                  disabled={isExtractingAny}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+                                  title="AI: Extract Modules & Topics into Progress Tracker"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  Extract Topics
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground">
+                                  File
+                                </span>
+                              )}
 
                               <div className="flex items-center gap-0.5">
                                 {canPreview && (
@@ -1033,16 +1043,22 @@ export default function NotesPage() {
                       </div>
                     </div>
                     <div className="flex items-center justify-between pt-2 border-t border-glass-border/60">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-xs text-accent h-7 px-2"
-                        onClick={() => handleExtractTopics(note)}
-                        disabled={isExtractingAny}
-                      >
-                        <Sparkles className="h-3 w-3" />
-                        Extract Topics
-                      </Button>
+                      {aiEnabled ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-xs text-accent h-7 px-2"
+                          onClick={() => handleExtractTopics(note)}
+                          disabled={isExtractingAny}
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Extract Topics
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          {formatDate(note.uploadedAt)}
+                        </span>
+                      )}
                       <div className="flex items-center gap-1">
                         <Button variant="ghost" size="icon" className="h-7 w-7" asChild>
                           <a href={`/api/notes/${note.id}/download`}>
@@ -1163,28 +1179,30 @@ export default function NotesPage() {
               ))}
             </div>
 
-            <div className="rounded-xl border border-glass-border bg-muted/35 p-3 flex items-start gap-2.5">
-              <input
-                id="auto-extract-upload"
-                type="checkbox"
-                checked={autoExtractOnUpload}
-                onChange={(e) => setAutoExtractOnUpload(e.target.checked)}
-                className="mt-0.5 rounded border-glass-border accent-primary cursor-pointer"
-              />
-              <label
-                htmlFor="auto-extract-upload"
-                className="text-xs leading-snug cursor-pointer"
-              >
-                <span className="font-medium text-foreground inline-flex items-center gap-1">
-                  <Sparkles className="h-3 w-3 text-primary" />
-                  Auto-extract modules & core topics after upload
-                </span>
-                <span className="block text-muted-foreground mt-0.5">
-                  Uses your fast AI model to build concise module milestones on
-                  Progress for every file assigned to a subject.
-                </span>
-              </label>
-            </div>
+            {aiEnabled && (
+              <div className="rounded-xl border border-glass-border bg-muted/35 p-3 flex items-start gap-2.5">
+                <input
+                  id="auto-extract-upload"
+                  type="checkbox"
+                  checked={autoExtractOnUpload}
+                  onChange={(e) => setAutoExtractOnUpload(e.target.checked)}
+                  className="mt-0.5 rounded border-glass-border accent-primary cursor-pointer"
+                />
+                <label
+                  htmlFor="auto-extract-upload"
+                  className="text-xs leading-snug cursor-pointer"
+                >
+                  <span className="font-medium text-foreground inline-flex items-center gap-1">
+                    <Sparkles className="h-3 w-3 text-primary" />
+                    Auto-extract modules &amp; core topics after upload
+                  </span>
+                  <span className="block text-muted-foreground mt-0.5">
+                    Uses your fast AI model to build concise module milestones on
+                    Progress for every file assigned to a subject.
+                  </span>
+                </label>
+              </div>
+            )}
 
             {uploading && (
               <div className="space-y-1.5">

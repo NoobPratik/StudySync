@@ -272,7 +272,7 @@ Do NOT write a generic study guide or say "here is how you should approach this"
           content: `You are an expert university academic writer and subject specialist.
 ${modeDirective}
 RULES:
-- Ground solutions in the student's uploaded course notes first; use Web Search sources only where needed to verify/supplement (cite URLs under References if used).
+- Ground solutions in the student's uploaded course notes whenever relevant excerpts are provided below; if no matching course notes are attached, solve directly from standard university curriculum knowledge and Web Search sources without adding lengthy disclaimers about unrelated modules.
 - Keep internal thinking brief (under 5 short bullet points), then immediately emit the complete solution.
 - NEVER use emojis or casual filler. Format cleanly in Markdown with numbered question headers, structured sub-sections, LaTeX math, tables, and code blocks.`,
         },
@@ -323,7 +323,7 @@ Format clearly in Markdown with daily checkboxes and Pomodoro block suggestions.
       messages: [
         {
           role: "system",
-          content: `You are StudySync's adaptive workspace architect.
+          content: `You are StudySync's study workspace planner.
 Analyze the student's current deadlines, today's classes/exams, and syllabus completion.
 1. Choose the single best visual "layoutMode" for today:
    - "EXAM_SPRINT": Use when exams/urgent deadlines are <= 4 days away or overdue items exist.
@@ -436,7 +436,11 @@ CRITICAL RULES:
 3. NEVER CONFUSE SECTION NUMBERS WITH MODULE NUMBERS:
    - A heading like "5. Rank of a matrix" or "8. LU Decomposition" is a TOPIC inside the current module, NOT "Module 5" or "Module 8".
    - ONLY create a new module if the text explicitly uses the word "Module", "Unit", or "Chapter" with a new number (e.g., "Module II", "Unit 2").
-4. MATCH EXISTING MODULE: Set "targetModuleId" to the matching existing module's "id" when it belongs to that module; use null only for a genuinely new module.
+${
+  params.existingSummary.trim() === "None yet."
+    ? `4. NEW MODULE IDS: Since no modules exist yet in this subject, set "targetModuleId": null for every module.`
+    : `4. MATCH EXISTING MODULE: Set "targetModuleId" to the matching existing module's "id" when it belongs to that module; use null only for a genuinely new module.`
+}
 5. STRICT NO DUPLICATES: Skip anything already in "existingTopics" or "TOPICS ALREADY EXTRACTED FROM EARLIER PAGES".
 
 Return STRICT JSON ONLY (record the exact [Page N] or [Slide N] startPage and endPage where each topic is taught in the document, or null if no markers exist):
@@ -722,13 +726,15 @@ Return STRICT JSON ONLY:
     focusInstructions?: string;
     samplePaperTitle?: string | null;
     samplePaperText?: string | null;
+    maxSampleChars?: number;
     syllabusSummary: string;
     notesSummary: string;
   }): AiFeatureRequestPayload {
+    const sampleCap = params.maxSampleChars ?? 5500;
     const pyqBlock = params.samplePaperTitle
       ? `=== PREVIOUS YEAR / SAMPLE QUESTION PAPER (${params.samplePaperTitle}) ===
 Study its EXACT structure, section breakdown (e.g., Part A short/MCQs vs Part B long derivations/coding), mark weights, choice style ("OR"), and phrasing difficulty. Generate ORIGINAL new questions that strictly mimic this pattern:
-${(params.samplePaperText || "").slice(0, 5500)}`
+${(params.samplePaperText || "").slice(0, sampleCap)}`
       : `=== EXAM FORMAT ===
 No sample paper uploaded — generate a realistic university exam paper totaling ${params.totalMarks} marks split into Section A (short conceptual questions) and Section B (long analytical, numerical, derivation, or coding problems).`;
 

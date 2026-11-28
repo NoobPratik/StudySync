@@ -6,6 +6,7 @@ import {
   buildCourseStudyContext,
   callAiChat,
   callAiChatStream,
+  computeAiBudgets,
   formatMessagesForLog,
   getUserAiConfig,
 } from "@/lib/ai";
@@ -105,13 +106,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const cfg = await getUserAiConfig(user.id);
+    const budgets = computeAiBudgets(cfg.contextWindow);
+
     const studyCtx = await buildCourseStudyContext({
       userId: user.id,
       query: queryText || "explain topic",
       subjectId: effectiveSubjectId,
       moduleId: effectiveModuleId,
       topicId: effectiveTopicId,
-      maxMaterialChars: 6200,
+      maxMaterialChars: budgets.tutorMaterialChars,
     });
 
     if ((action === "explain" || action === "quiz" || action === "mock" || action === "regenerate") && !studyCtx.topic) {
@@ -257,7 +261,6 @@ export async function POST(request: NextRequest) {
     };
 
     if (stream) {
-      const cfg = await getUserAiConfig(user.id);
       const encoder = new TextEncoder();
       const activeThreadId = thread.id;
       const userId = user.id;

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { signOut } from "@/lib/auth-client";
+import { useAiStatus } from "@/hooks/use-ai-status";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -74,6 +75,18 @@ export function Sidebar({ user }: SidebarProps) {
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { aiEnabled } = useAiStatus();
+
+  const visibleGroups = navigationGroups
+    .map((group) => ({
+      label: !aiEnabled && group.label === "Tools & AI" ? "Tools" : group.label,
+      items: aiEnabled
+        ? group.items
+        : group.items.filter(
+            (item) => item.href !== "/chat" && item.href !== "/practice",
+          ),
+    }))
+    .filter((group) => group.items.length > 0);
 
   const handleSignOut = async () => {
     await signOut({
@@ -96,7 +109,7 @@ export function Sidebar({ user }: SidebarProps) {
   const renderLinks = (isMobile = false) => (
     <>
       <nav className="flex-1 space-y-5 px-3 py-4 overflow-y-auto">
-        {navigationGroups.map((group) => (
+        {visibleGroups.map((group) => (
           <div key={group.label} className="space-y-1">
             {(isMobile || !collapsed) ? (
               <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">

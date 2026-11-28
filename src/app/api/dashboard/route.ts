@@ -24,6 +24,8 @@ export async function GET(request: NextRequest) {
   const { start: startOfToday, end: endOfToday } = getZonedDayBounds(now, tz);
   const in7Days = new Date(startOfToday.getTime() + 7 * 24 * 60 * 60 * 1000);
 
+  const sevenDaysAgo = new Date(startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
+
   const [
     upcomingDeadlines,
     pendingDeadlinesCount,
@@ -32,6 +34,14 @@ export async function GET(request: NextRequest) {
     notesCount,
     recentNotes,
     todayFocusSessions,
+    weekFocusSessions,
+    todos,
+    pendingTodosCount,
+    flashcardDecks,
+    dueFlashcardsCount,
+    mockExamsCount,
+    recentMockExams,
+    recentChats,
     profile,
   ] = await Promise.all([
     prisma.deadline.findMany({
@@ -91,6 +101,71 @@ export async function GET(request: NextRequest) {
       },
       select: { duration: true },
     }),
+    prisma.pomodoroSession.findMany({
+      where: {
+        userId: user.id,
+        sessionType: "FOCUS",
+        completedAt: { gte: sevenDaysAgo },
+      },
+      select: { duration: true },
+    }),
+    prisma.todoItem.findMany({
+      where: { userId: user.id, isCompleted: false },
+      orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
+      take: 6,
+      select: {
+        id: true,
+        title: true,
+        category: true,
+        isCompleted: true,
+        dueDate: true,
+      },
+    }),
+    prisma.todoItem.count({
+      where: { userId: user.id, isCompleted: false },
+    }),
+    prisma.flashcardDeck.findMany({
+      where: { userId: user.id },
+      orderBy: { updatedAt: "desc" },
+      take: 3,
+      select: {
+        id: true,
+        title: true,
+        subject: { select: { name: true, color: true } },
+        _count: { select: { cards: true } },
+      },
+    }),
+    prisma.flashcard.count({
+      where: {
+        deck: { userId: user.id },
+        nextReviewAt: { lte: now },
+      },
+    }),
+    prisma.mockExam.count({ where: { userId: user.id } }),
+    prisma.mockExam.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
+      take: 2,
+      select: {
+        id: true,
+        title: true,
+        totalMarks: true,
+        score: true,
+        completedAt: true,
+      },
+    }),
+    prisma.chatThread.findMany({
+      where: { userId: user.id },
+      orderBy: { updatedAt: "desc" },
+      take: 3,
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+        subject: { select: { name: true, color: true } },
+        topic: { select: { name: true } },
+      },
+    }),
     prisma.profile.findUnique({
       where: { userId: user.id },
       select: {
@@ -140,6 +215,9 @@ export async function GET(request: NextRequest) {
 
   const todayFocusMinutes = Math.round(
     todayFocusSessions.reduce((acc, s) => acc + s.duration, 0) / 60,
+  );
+  const weeklyFocusMinutes = Math.round(
+    weekFocusSessions.reduce((acc, s) => acc + s.duration, 0) / 60,
   );
 
   const remainingTopics = totalTopics - completedTopics;
@@ -216,6 +294,8 @@ export async function GET(request: NextRequest) {
       todayEventsCount: todayEvents.length,
       todayFocusMinutes,
       todaySessionsCount: todayFocusSessions.length,
+      weeklyFocusMinutes,
+      weeklySessionsCount: weekFocusSessions.length,
       notesCount,
       subjectsCount: subjects.length,
       totalTopics,
@@ -225,12 +305,19 @@ export async function GET(request: NextRequest) {
         totalTopics > 0 ? Math.round((completedTopics / totalTopics) * 100) : 0,
       daysLeft,
       topicsPerDay,
+      pendingTodosCount,
+      dueFlashcardsCount,
+      mockExamsCount,
     },
     upcomingDeadlines,
     todayEvents,
     upcomingEvents,
     subjectProgress,
     recentNotes,
+    todos,
+    flashcardDecks,
+    recentMockExams,
+    recentChats,
     nextStudyTarget,
     profile,
     cardOrder,
@@ -241,7 +328,7 @@ export async function GET(request: NextRequest) {
 const orderSchema = z.object({
   cardOrder: z.array(z.string()).min(1).max(10).optional(),
   layoutMode: z
-    .enum(["BENTO_360", "EXAM_SPRINT", "DEEP_STUDY", "DAILY_AGENDA"])
+    .enum(["GRID", "SPLIT", "COMPACT", "BENTO_360", "EXAM_SPRINT", "DEEP_STUDY", "DAILY_AGENDA"])
     .optional(),
 });
 

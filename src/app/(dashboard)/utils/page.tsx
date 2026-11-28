@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { StudyHeroEmblem } from "@/components/ui/study-emblem";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
+import { useAiStatus } from "@/hooks/use-ai-status";
 import {
   Dialog,
   DialogContent,
@@ -73,6 +74,7 @@ const NOTE_COLORS = [
 ];
 
 export default function UtilitiesPage() {
+  const { aiEnabled } = useAiStatus();
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [scratchNotes, setScratchNotes] = useState<ScratchNote[]>([]);
   const [loading, setLoading] = useState(true);
@@ -503,7 +505,7 @@ export default function UtilitiesPage() {
                 </h3>
               </div>
               <span className="text-xs text-muted-foreground">
-                {noteContent.length} characters • Click any saved note card to pop it open
+                {noteContent.length} characters
               </span>
             </div>
 
@@ -517,7 +519,11 @@ export default function UtilitiesPage() {
               />
               <Textarea
                 rows={10}
-                placeholder="Dump messy thoughts, rough drafts, meeting minutes, or code snippets here — then click AI Optimize to automatically fix grammar, structure headings, and clean spacing..."
+                placeholder={
+                  aiEnabled
+                    ? "Dump rough thoughts, drafts, meeting minutes, or code snippets here — click AI Optimize to format and structure..."
+                    : "Write thoughts, rough drafts, meeting minutes, or code snippets here..."
+                }
                 value={noteContent}
                 onChange={(e) => setNoteContent(e.target.value)}
                 className="min-h-[240px] leading-relaxed text-sm resize-y"
@@ -573,25 +579,27 @@ export default function UtilitiesPage() {
                       <RotateCcw className="h-3.5 w-3.5" /> Restore Raw
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleOptimizeNote("canvas")}
-                    disabled={optimizing || !noteContent.trim()}
-                  >
-                    {optimizing ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                        Optimizing...
-                      </>
-                    ) : (
-                      <>
-                        <Wand2 className="h-3.5 w-3.5 text-primary" />
-                        AI Optimize
-                      </>
-                    )}
-                  </Button>
+                  {aiEnabled && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleOptimizeNote("canvas")}
+                      disabled={optimizing || !noteContent.trim()}
+                    >
+                      {optimizing ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                          Optimizing...
+                        </>
+                      ) : (
+                        <>
+                          <Wand2 className="h-3.5 w-3.5 text-primary" />
+                          AI Optimize
+                        </>
+                      )}
+                    </Button>
+                  )}
                   <Button type="submit" variant="glow" size="sm">
                     <Save className="h-3.5 w-3.5" />{" "}
                     {editingNoteId ? "Update Note" : "Save Note"}
@@ -777,20 +785,22 @@ export default function UtilitiesPage() {
                           ))}
                         </div>
                         <div className="flex items-center gap-2">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleOptimizeNote("modal")}
-                            disabled={optimizing}
-                          >
-                            {optimizing ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Wand2 className="h-3.5 w-3.5 text-primary" />
-                            )}
-                            AI Optimize
-                          </Button>
+                          {aiEnabled && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleOptimizeNote("modal")}
+                              disabled={optimizing}
+                            >
+                              {optimizing ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Wand2 className="h-3.5 w-3.5 text-primary" />
+                              )}
+                              AI Optimize
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="ghost"
@@ -834,16 +844,18 @@ export default function UtilitiesPage() {
                           >
                             <Edit2 className="h-3.5 w-3.5" /> Edit
                           </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleOptimizeNote("modal")}
-                            disabled={optimizing}
-                          >
-                            <Wand2 className="h-3.5 w-3.5 text-primary" />{" "}
-                            {viewingNote.rawContent ? "Re-Optimize" : "AI Optimize"}
-                          </Button>
+                          {aiEnabled && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleOptimizeNote("modal")}
+                              disabled={optimizing}
+                            >
+                              <Wand2 className="h-3.5 w-3.5 text-primary" />{" "}
+                              {viewingNote.rawContent ? "Re-Optimize" : "AI Optimize"}
+                            </Button>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5">

@@ -596,6 +596,7 @@ export function AiLogsButton({
 }) {
   const [open, setOpen] = useState(false);
   const [debugEnabled, setDebugEnabled] = useState(false);
+  const [aiEnabled, setAiEnabled] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -603,7 +604,10 @@ export function AiLogsButton({
       fetch("/api/ai/config")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (active && d?.config) setDebugEnabled(Boolean(d.config.debugMode));
+          if (active && d?.config) {
+            setAiEnabled(d.config.aiEnabled !== false);
+            setDebugEnabled(Boolean(d.config.debugMode));
+          }
         })
         .catch(() => {});
     };
@@ -615,6 +619,7 @@ export function AiLogsButton({
     };
   }, []);
 
+  if (!aiEnabled) return null;
   const visible = forceVisible !== undefined ? forceVisible : debugEnabled;
   if (!visible) return null;
 

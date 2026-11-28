@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
-import { callAiChat, extractJsonFromAi } from "@/lib/ai";
+import {
+  callAiChat,
+  computeAiBudgets,
+  extractJsonFromAi,
+  getUserAiConfig,
+} from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 
 const ACADEMIC_KEYWORDS =
@@ -10,14 +15,14 @@ const ACADEMIC_KEYWORDS =
 const NOISE_LINES =
   /^(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}(?:\s*[ap]m)?\s*-\s*.*:\s*)?(<Media omitted>|This message was deleted|You deleted this message|Messages and calls are end-to-end encrypted.*)$/i;
 
-function preprocessWhatsAppChat(raw: string): string {
+function preprocessWhatsAppChat(raw: string, maxChars = 14000): string {
   const cleanedLines = raw
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
     .filter((l) => l.trim().length > 0 && !NOISE_LINES.test(l.trim()));
 
   const cleaned = cleanedLines.join("\n");
-  if (cleaned.length <= 12000) return cleaned;
+  if (cleaned.length <= maxChars) return cleaned;
 
   const keepIndices = new Set<number>();
   for (let i = 0; i < cleanedLines.length; i++) {
@@ -33,9 +38,9 @@ function preprocessWhatsAppChat(raw: string): string {
       .sort((a, b) => a - b)
       .map((idx) => cleanedLines[idx])
       .join("\n");
-    return ordered.slice(-14000);
+    return ordered.slice(-maxChars);
   }
-  return cleaned.slice(-14000);
+  return cleaned.slice(-maxChars);
 }
 
 export async function POST(request: NextRequest) {
@@ -69,12 +74,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const subjects = await prisma.subject.findMany({
-      where: { userId: user.id },
-      select: { id: true, name: true, code: true },
-    });
+    const [subjects, cfg] = await Promise.all([
+      prisma.subject.findMany({
+        where: { userId: user.id },
+        select: { id: true, name: true, code: true },
+      }),
+      getUserAiConfig(user.id),
+    ]);
 
-    const filteredChat = preprocessWhatsAppChat(rawText);
+    const budgets = computeAiBudgets(cfg.contextWindow);
+    const filteredChat = preprocessWhatsAppChat(rawText, budgets.whatsappChars);
     const nowIso = new Date().toISOString();
     const subjectsSummary = subjects
       .map((s) => `${s.name}${s.code ? ` (${s.code})` : ""} [id=${s.id}]`)

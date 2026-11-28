@@ -5,8 +5,10 @@ import { getApiUser } from "@/lib/session";
 import {
   buildCourseStudyContext,
   callAiChat,
+  computeAiBudgets,
   ensureNoteText,
   extractJsonFromAi,
+  getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 
@@ -89,6 +91,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const cfg = await getUserAiConfig(user.id);
+    const budgets = computeAiBudgets(cfg.contextWindow);
+
     const [samplePaper, notes, courseCtx] = await Promise.all([
       samplePaperId
         ? prisma.samplePaper.findFirst({
@@ -118,7 +123,7 @@ export async function POST(request: NextRequest) {
             query: `${selectedModule.name} ${focusInstructions || ""}`,
             subjectId: subject.id,
             moduleId: selectedModule.id,
-            maxMaterialChars: 6000,
+            maxMaterialChars: budgets.mockExamNotesChars,
           })
         : Promise.resolve(null),
     ]);
@@ -144,7 +149,7 @@ export async function POST(request: NextRequest) {
       );
       const perNoteBudget = Math.max(
         1600,
-        Math.floor(6000 / Math.max(1, validNotes.length)),
+        Math.floor(budgets.mockExamNotesChars / Math.max(1, validNotes.length)),
       );
       notesSummary = validNotes
         .map((n) => `[Note: ${n.title}]\n${n.text.slice(0, perNoteBudget)}`)
@@ -169,6 +174,7 @@ export async function POST(request: NextRequest) {
       focusInstructions,
       samplePaperTitle: samplePaper?.title,
       samplePaperText: samplePaper?.extractedText,
+      maxSampleChars: budgets.mockExamSampleChars,
       syllabusSummary,
       notesSummary,
     });

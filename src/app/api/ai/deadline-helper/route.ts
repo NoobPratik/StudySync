@@ -5,6 +5,7 @@ import {
   buildCourseStudyContext,
   callAiChat,
   callAiChatStream,
+  computeAiBudgets,
   formatMessagesForLog,
   getUserAiConfig,
 } from "@/lib/ai";
@@ -95,28 +96,36 @@ export async function POST(request: NextRequest) {
       .filter(Boolean)
       .join(" ");
 
+    const cfg = await getUserAiConfig(user.id);
+    const budgets = computeAiBudgets(cfg.contextWindow);
+
     const [courseCtx, webResults] = await Promise.all([
       buildCourseStudyContext({
         userId: user.id,
-        query: `${deadline.title} ${effectiveQuestions} ${deadline.description || ""}`,
+        query: effectiveQuestions || `${deadline.title} ${deadline.description || ""}`,
         subjectId: deadline.subjectId,
-        maxMaterialChars: 6500,
+        maxMaterialChars: budgets.assignmentMaterialChars,
+        strictQueryMatch: true,
       }),
       useWebSearch ? searchWebTool(searchQuery, 5) : Promise.resolve([]),
     ]);
 
     const openedNotes = courseCtx.openedNotes;
+    const hasRelevantNotes = Boolean(courseCtx.materialExcerpts.trim());
+    const hasMatchedModule = Boolean(courseCtx.module);
     const context =
-      [
-        courseCtx.syllabusContext
-          ? `=== COURSE SYLLABUS ===\n${courseCtx.syllabusContext}`
-          : "",
-        courseCtx.materialExcerpts
-          ? `=== RELEVANT COURSE MATERIAL ===\n${courseCtx.materialExcerpts}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n") || "No matching subject notes uploaded yet.";
+      hasRelevantNotes || hasMatchedModule
+        ? [
+            courseCtx.syllabusContext
+              ? `=== COURSE SYLLABUS ===\n${courseCtx.syllabusContext}`
+              : "",
+            courseCtx.materialExcerpts
+              ? `=== RELEVANT COURSE MATERIAL ===\n${courseCtx.materialExcerpts}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : `Subject: ${deadline.subject?.name || "General"}\nNo uploaded course notes matched the specific topics in these assignment questions. Answer every question directly using standard university curriculum knowledge and verified Web Search sources below.`;
 
     const webBlock =
       webResults.length > 0
@@ -142,7 +151,6 @@ export async function POST(request: NextRequest) {
     };
 
     if (stream) {
-      const cfg = await getUserAiConfig(user.id);
       const encoder = new TextEncoder();
       const userId = user.id;
       const dlId = deadline.id;
