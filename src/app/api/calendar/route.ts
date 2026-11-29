@@ -5,6 +5,7 @@ import { getApiUser } from "@/lib/session";
 import { getEventTypeColor } from "@/lib/utils";
 import { expandCalendarEvents } from "@/lib/calendar-recurrence";
 import { resolveTimeZone } from "@/lib/timezone";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const recurrenceSchema = z
   .object({
@@ -50,9 +51,11 @@ export async function GET(request: NextRequest) {
     ? new Date(endParam)
     : new Date(now.getFullYear(), now.getMonth() + 2, 0, 23, 59, 59);
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const rawEvents = await prisma.calendarEvent.findMany({
     where: {
       userId: user.id,
+      termId: activeTerm.id,
       ...(eventType && eventType !== "ALL" ? { eventType } : {}),
     },
     orderBy: { startAt: "asc" },
@@ -93,6 +96,7 @@ export async function DELETE(request: NextRequest) {
     }
 
     const { scope, ids, eventType } = parsed.data;
+    const activeTerm = await ensureActiveTerm(user.id);
 
     if (scope === "selected") {
       if (!ids || ids.length === 0) {
@@ -102,7 +106,7 @@ export async function DELETE(request: NextRequest) {
         );
       }
       const res = await prisma.calendarEvent.deleteMany({
-        where: { userId: user.id, id: { in: ids } },
+        where: { userId: user.id, termId: activeTerm.id, id: { in: ids } },
       });
       return NextResponse.json({ deletedCount: res.count });
     }
@@ -111,6 +115,7 @@ export async function DELETE(request: NextRequest) {
       const res = await prisma.calendarEvent.deleteMany({
         where: {
           userId: user.id,
+          termId: activeTerm.id,
           recurrence: { not: null },
           ...(eventType ? { eventType } : {}),
         },
@@ -121,6 +126,7 @@ export async function DELETE(request: NextRequest) {
     const res = await prisma.calendarEvent.deleteMany({
       where: {
         userId: user.id,
+        termId: activeTerm.id,
         ...(eventType ? { eventType } : {}),
       },
     });
@@ -169,9 +175,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const event = await prisma.calendarEvent.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         title: data.title.trim(),
         description: data.description?.trim() || null,
         eventType: data.eventType,

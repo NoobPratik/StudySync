@@ -13,7 +13,6 @@ import {
   VolumeX,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -249,10 +248,10 @@ export function PomodoroWidget() {
   const strokeDashoffset = circumference - (progress / 100) * circumference;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <Card className="lg:col-span-2 p-6 sm:p-8 flex flex-col items-center justify-center space-y-6 relative overflow-hidden">
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="studio-shell lg:col-span-2 p-6 sm:p-8 flex flex-col items-center justify-center space-y-6 relative overflow-hidden">
         <div className="w-full flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 bg-muted p-1 rounded-xl">
+          <div className="flex items-center gap-1 bg-black/30 border border-white/10 p-1 rounded-xl">
             {(
               [
                 { id: "FOCUS", label: "Focus", icon: Flame },
@@ -279,6 +278,7 @@ export function PomodoroWidget() {
           <Button
             variant="outline"
             size="sm"
+            className="border-white/10"
             onClick={() => setSoundEnabled(!soundEnabled)}
           >
             {soundEnabled ? (
@@ -312,8 +312,8 @@ export function PomodoroWidget() {
               cx="130"
               cy="130"
               r={radius}
-              stroke="rgba(124, 58, 237, 0.15)"
-              strokeWidth="11"
+              stroke="rgba(255, 255, 255, 0.08)"
+              strokeWidth="10"
               fill="none"
             />
             <circle
@@ -321,7 +321,7 @@ export function PomodoroWidget() {
               cy="130"
               r={radius}
               stroke="url(#pomoGradient)"
-              strokeWidth="11"
+              strokeWidth="10"
               strokeLinecap="round"
               fill="none"
               strokeDasharray={circumference}
@@ -335,10 +335,10 @@ export function PomodoroWidget() {
             />
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <span className="text-xs uppercase tracking-widest text-accent font-medium mb-1">
+            <span className="text-[11px] uppercase tracking-[0.16em] text-accent font-medium mb-1">
               {mode.replace("_", " ")}
             </span>
-            <span className="text-5xl font-bold font-mono tracking-tight text-foreground">
+            <span className="text-5xl font-bold font-mono tabular-nums tracking-tight text-foreground">
               {formatDuration(secondsLeft)}
             </span>
             <span className="text-xs text-muted-foreground mt-2">
@@ -352,7 +352,7 @@ export function PomodoroWidget() {
             value={selectedSubjectId}
             onValueChange={setSelectedSubjectId}
           >
-            <SelectTrigger>
+            <SelectTrigger className="bg-black/25 border-white/10">
               <SelectValue placeholder="Tag a subject (optional)" />
             </SelectTrigger>
             <SelectContent>
@@ -369,6 +369,7 @@ export function PomodoroWidget() {
             <Button
               variant="outline"
               size="icon"
+              className="border-white/10"
               onClick={resetTimer}
               title="Reset timer"
             >
@@ -393,6 +394,7 @@ export function PomodoroWidget() {
             <Button
               variant="outline"
               size="icon"
+              className="border-white/10"
               onClick={completeEarly}
               title="Finish & Log Session"
             >
@@ -400,62 +402,70 @@ export function PomodoroWidget() {
             </Button>
           </div>
         </div>
-      </Card>
+      </div>
 
-      <div className="space-y-6">
-        <div className="grid grid-cols-2 gap-4">
-          <Card className="p-4">
-            <p className="text-xs text-muted-foreground">Today</p>
-            <p className="text-2xl font-bold mt-1">
-              {stats.todayMinutes}{" "}
-              <span className="text-xs font-normal">m</span>
+      <div className="space-y-5">
+        <div className="grid grid-cols-2 gap-3">
+          <div className="studio-shell p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Today
             </p>
-            <p className="text-xs text-accent mt-1">
+            <p className="text-2xl font-bold tabular-nums mt-1">
+              {stats.todayMinutes}{" "}
+              <span className="text-xs font-normal text-muted-foreground">m</span>
+            </p>
+            <p className="text-xs text-accent mt-1 tabular-nums">
               {stats.todayCount} sessions
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-muted-foreground">7 Days</p>
-            <p className="text-2xl font-bold mt-1">
-              {stats.weekMinutes} <span className="text-xs font-normal">m</span>
+          </div>
+          <div className="studio-shell p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              7 Days
             </p>
-            <p className="text-xs text-muted-foreground mt-1">
+            <p className="text-2xl font-bold tabular-nums mt-1">
+              {stats.weekMinutes}{" "}
+              <span className="text-xs font-normal text-muted-foreground">m</span>
+            </p>
+            <p className="text-xs text-muted-foreground mt-1 tabular-nums">
               {stats.totalCount} total ever
             </p>
-          </Card>
+          </div>
         </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Recent Sessions</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2.5 max-h-[340px] overflow-y-auto">
+        <div className="studio-shell overflow-hidden">
+          <div className="px-4 py-3 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
+            <h3 className="text-sm font-semibold">Recent Sessions</h3>
+            <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+              {sessions.length}
+            </span>
+          </div>
+          <div className="max-h-[340px] overflow-y-auto divide-y divide-white/[0.06]">
             {sessions.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-6">
+              <p className="text-xs text-muted-foreground text-center py-8 px-4">
                 Complete your first Pomodoro session to log focus hours.
               </p>
             ) : (
               sessions.map((s) => (
                 <div
                   key={s.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-glass-border/60 bg-muted/40 p-2.5"
+                  className="px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-white/[0.02]"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">
+                    <p className="text-xs font-medium truncate">
                       {s.subject?.name || "General Study"}
                     </p>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-[11px] text-muted-foreground tabular-nums">
                       {formatDateTime(s.completedAt)}
                     </p>
                   </div>
-                  <Badge variant="outline" className="text-[10px] shrink-0">
+                  <Badge variant="outline" className="text-[10px] font-mono tabular-nums shrink-0">
                     {Math.max(1, Math.round(s.duration / 60))}m
                   </Badge>
                 </div>
               ))
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </div>
       </div>
     </div>
   );

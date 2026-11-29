@@ -170,6 +170,7 @@ ${params.materialExcerpts || "(No note excerpt found — frame standard syllabus
     subjectLabel: string;
     moduleLabel?: string | null;
     topicLabel?: string | null;
+    studentProfileLine?: string | null;
     syllabusContext: string;
     materialExcerpts: string;
     webBlock?: string;
@@ -191,7 +192,7 @@ ${params.materialExcerpts || "(No note excerpt found — frame standard syllabus
           content: `You are an academic course tutor strictly grounded in the student's uploaded course material.
 
 ACTIVE SCOPE:
-- Subject: ${params.subjectLabel}${params.moduleLabel ? `\n- Module: ${params.moduleLabel}` : ""}${params.topicLabel ? `\n- Active Topic: ${params.topicLabel}` : ""}
+- Subject: ${params.subjectLabel}${params.moduleLabel ? `\n- Module: ${params.moduleLabel}` : ""}${params.topicLabel ? `\n- Active Topic: ${params.topicLabel}` : ""}${params.studentProfileLine ? `\n- Student Profile: ${params.studentProfileLine}` : ""}
 
 STRICT RULES:
 1. ANSWER FROM COURSE MATERIAL FIRST: Rely strictly on the Course Material excerpts and Syllabus Roadmap below. Do NOT answer with random out-of-syllabus knowledge.
@@ -248,6 +249,8 @@ Pick 1 to 6 contiguous segment indices that best cover "${params.topicName}". If
     effectiveQuestions: string;
     context: string;
     webBlock?: string;
+    studentProfileBlock?: string;
+    includeProfileHeader?: boolean;
     think?: boolean;
   }): AiFeatureRequestPayload {
     const modeDirective =
@@ -257,6 +260,11 @@ Pick 1 to 6 contiguous segment indices that best cover "${params.topicName}". If
           ? `Generate comprehensive, exam/viva-ready **Detailed Q&A Solutions** covering the exact problems, likely professor viva questions, derivations, edge cases, and crisp definitions.`
           : `Write the **COMPLETE, DETAILED, SUBMISSION-READY ANSWERS** to every question/prompt provided below.
 Do NOT write a generic study guide or say "here is how you should approach this" — solve and write out the full academic answers in formal university-level prose, complete with step-by-step derivations, LaTeX equations ($...$, $$...$$), properly commented code blocks (if programming), comparison tables, and cited references.`;
+
+    const profileDirective =
+      params.includeProfileHeader && params.studentProfileBlock
+        ? `\n- Start the document with a clean, formal **Student & Submission Header** block (using a Markdown table or crisp header lines) populated from the Student Profile below (Name, USN/Roll No, Section, Program/Branch/Semester, Institution, Subject, Date) before Question 1 / Section 1.`
+        : "";
 
     return {
       tier: "primary",
@@ -272,13 +280,18 @@ Do NOT write a generic study guide or say "here is how you should approach this"
           content: `You are an expert university academic writer and subject specialist.
 ${modeDirective}
 RULES:
-- Ground solutions in the student's uploaded course notes whenever relevant excerpts are provided below; if no matching course notes are attached, solve directly from standard university curriculum knowledge and Web Search sources without adding lengthy disclaimers about unrelated modules.
+- Ground solutions in the student's uploaded course notes whenever relevant excerpts are provided below; if no matching course notes are attached, solve directly from standard university curriculum knowledge and Web Search sources without adding lengthy disclaimers about unrelated modules.${profileDirective}
+- Tailor rigor, notation, and examples to the student's academic level/program when provided.
 - Keep internal thinking brief (under 5 short bullet points), then immediately emit the complete solution.
 - NEVER use emojis or casual filler. Format cleanly in Markdown with numbered question headers, structured sub-sections, LaTeX math, tables, and code blocks.`,
         },
         {
           role: "user",
-          content: `=== ASSIGNMENT / EXAM DETAILS ===
+          content: `${
+            params.studentProfileBlock
+              ? `=== STUDENT PROFILE CONTEXT ===\n${params.studentProfileBlock}\n\n`
+              : ""
+          }=== ASSIGNMENT / EXAM DETAILS ===
 Title: ${params.title}
 Type: ${params.deadlineType}
 Subject: ${params.subjectName}
@@ -390,23 +403,29 @@ Return STRICT JSON:
     activeModuleHint?: string | null;
     priorTopicsInDoc?: string[];
     hasTocInDoc?: boolean;
+    isNewFileChunk?: boolean;
+    noteTitle?: string;
     enableThinking?: boolean;
   }): AiFeatureRequestPayload {
     const chunkBanner =
       params.totalChunks && params.totalChunks > 1
-        ? `\nCHUNK PROGRESS: Sequential Chunk ${(params.chunkIndex ?? 0) + 1} of ${params.totalChunks} (top-to-bottom PDF order).${
+        ? `\nCHUNK PROGRESS: Sequential Chunk ${(params.chunkIndex ?? 0) + 1} of ${params.totalChunks} (top-to-bottom PDF order${params.noteTitle ? ` — File: "${params.noteTitle}"` : ""}).${
             params.lockedModuleName
               ? `\nLOCKED SINGLE MODULE FOR THIS ENTIRE PDF: "${params.lockedModuleName}". Put ALL topics in this module — DO NOT invent new Module numbers from section numbers like "7." or "8."!`
               : params.activeModuleHint
                 ? `\nCURRENT MODULE CONTEXT: "${params.activeModuleHint}" (continue adding to this module unless the text explicitly says "Module II / Module 2 / Unit 2 / Chapter 2").`
                 : ""
           }${
-            params.hasTocInDoc && (params.chunkIndex ?? 0) > 0
-              ? `\nNOTE: A Table of Contents was already parsed in Chunk 1. Only add a topic here if it is a genuinely missing conceptual topic NOT covered below; skip all worked examples and practice problems.`
+            params.hasTocInDoc && (params.chunkIndex ?? 0) > 0 && !params.isNewFileChunk
+              ? `\nNOTE: A Table of Contents was already parsed earlier in this file. Still extract every genuine conceptual topic taught in these pages; skip only pure worked examples and practice exercises.`
+              : ""
+          }${
+            params.isNewFileChunk
+              ? `\nNEW SOURCE FILE BOUNDARY: This chunk comes from a DIFFERENT uploaded file than earlier chunks. DO NOT return "topics": [] just because a broad umbrella topic (e.g. "Batteries and Fuel Cells") was extracted from an earlier file! Extract every NEW sub-topic, specific technology/cell type, engineering/safety concept, experimental method, or distinct unit taught in this file.`
               : ""
           }${
             params.priorTopicsInDoc && params.priorTopicsInDoc.length > 0
-              ? `\nTOPICS ALREADY EXTRACTED FROM EARLIER PAGES (DO NOT REPEAT OR PARAPHRASE):\n- ${params.priorTopicsInDoc.slice(-30).join("\n- ")}`
+              ? `\nTOPICS ALREADY EXTRACTED FROM EARLIER PAGES (DO NOT REPEAT IDENTICAL TOPICS, BUT DO EXTRACT NEW SUB-TOPICS OR DIFFERENT TECHNOLOGIES):\n- ${params.priorTopicsInDoc.slice(-30).join("\n- ")}`
               : ""
           }`
         : params.lockedModuleName
@@ -418,30 +437,31 @@ Return STRICT JSON:
       think: params.enableThinking ? true : false,
       jsonMode: true,
       temperature: 0.15,
-      presencePenalty: 0.25,
-      repeatPenalty: 1.06,
+      presencePenalty: 0.2,
+      repeatPenalty: 1.05,
       messages: [
         {
           role: "system",
-          content: `You are an expert curriculum designer extracting a clean, chronological study syllabus for "${params.subjectName}".
+          content: `You are an expert curriculum designer extracting a complete, chronological study syllabus for "${params.subjectName}".
 EXISTING MODULES & TOPICS in this subject:
 ${params.existingSummary}${chunkBanner}
 
 CRITICAL RULES:
 1. STRICT CHRONOLOGICAL PDF ORDER: Output topics in the EXACT order they first appear from top to bottom in this text. NEVER sort alphabetically or reorder. Topic 1 must be taught before Topic 2.
-2. CORE CONCEPTUAL TOPICS ONLY (0 TO 5 NEW TOPICS PER CHUNK, OR EMPTY [] IF NONE):
-   - Extract ONLY high-level conceptual syllabus milestones (2–7 words each, e.g. "Row Echelon Form (REF)", "Gauss Elimination Method", "LU Decomposition").
-   - SKIP ALL WORKED EXAMPLES, SOLVED NUMERICALS, AND PRACTICE PROBLEMS! If an excerpt only contains practice exercises or word-problem scenarios (e.g. "Robotic Manipulator Torques", "Cinema Ticket Sales", "Find rank of matrix A"), return "topics": []! Never turn exercise scenarios into topics.
+2. COMPLETE CORE CONCEPTUAL TOPICS (DO NOT SKIP SECTIONS OR APPLICATIONS):
+   - Extract ALL high-level conceptual syllabus milestones and distinct sub-topics (2–8 words each, e.g. "Row Echelon Form (REF)", "Thermal Batteries and Battery Hazards", "Solar and Biological Cells", "Colorimetric Estimation of Iron").
+   - For multi-page textbook digests, extract every distinct syllabus section/concept taught (typically 3–12 topics per chunk; never stop early at 5 if more distinct topics remain in the chunk). Return "topics": [] ONLY if the excerpt contains purely worked examples, cover/TOC filler, glossary, or end-of-chapter exercises.
+   - SKIP ALL WORKED EXAMPLES, SOLVED NUMERICALS, AND PRACTICE PROBLEMS! Never turn homework scenarios into topics.
    - Group tightly linked tiny bullets (e.g. a 3-step working rule) into their parent concept rather than creating a topic per bullet.
 3. NEVER CONFUSE SECTION NUMBERS WITH MODULE NUMBERS:
-   - A heading like "5. Rank of a matrix" or "8. LU Decomposition" is a TOPIC inside the current module, NOT "Module 5" or "Module 8".
+   - A heading like "5. Rank of a matrix" or "16.5 Kohlrausch's Law" is a TOPIC inside the current module, NOT "Module 5" or "Module 16".
    - ONLY create a new module if the text explicitly uses the word "Module", "Unit", or "Chapter" with a new number (e.g., "Module II", "Unit 2").
 ${
   params.existingSummary.trim() === "None yet."
     ? `4. NEW MODULE IDS: Since no modules exist yet in this subject, set "targetModuleId": null for every module.`
     : `4. MATCH EXISTING MODULE: Set "targetModuleId" to the matching existing module's "id" when it belongs to that module; use null only for a genuinely new module.`
 }
-5. STRICT NO DUPLICATES: Skip anything already in "existingTopics" or "TOPICS ALREADY EXTRACTED FROM EARLIER PAGES".
+5. NO REDUNDANT REPEATS, NEVER DROP NEW TOPICS: Skip identical duplicates of "existingTopics" or "TOPICS ALREADY EXTRACTED", EXCEPT when this chunk teaches genuinely new sub-topics/mechanisms/applications not covered before (e.g., specific battery/sensor chemistries, hazards, engineering, electro-catalysis, solar cells, iron colorimetry).
 
 Return STRICT JSON ONLY (record the exact [Page N] or [Slide N] startPage and endPage where each topic is taught in the document, or null if no markers exist):
 {
@@ -465,7 +485,12 @@ Return STRICT JSON ONLY (record the exact [Page N] or [Slide N] startPage and en
   consolidateTopics(params: {
     subjectName: string;
     moduleName: string;
-    rawTopics: Array<{ name: string; startPage?: number | null; endPage?: number | null }>;
+    rawTopics: Array<{
+      name: string;
+      startPage?: number | null;
+      endPage?: number | null;
+      noteTitle?: string | null;
+    }>;
     enableThinking?: boolean;
   }): AiFeatureRequestPayload {
     return {
@@ -477,16 +502,16 @@ Return STRICT JSON ONLY (record the exact [Page N] or [Slide N] startPage and en
         {
           role: "system",
           content: `You are refining a chronological syllabus topic list for "${params.moduleName}" (${params.subjectName}).
-The draft list below has too many items because some sub-steps, duplicate phrasings, or practice problem scenarios leaked in.
-Clean it down to 8–18 crisp, essential syllabus study milestones:
-- STRICTLY PRESERVE chronological study order (first-taught to last-taught). NEVER sort alphabetically.
-- Remove worked-example / practice-problem items (e.g. specific robot/circuit/ticket numericals) and merge redundant sub-points into their parent concept.
-- Preserve/merge the startPage and endPage range from the draft entries.
+Clean redundant micro-bullets and near-duplicates while KEEPING EVERY DISTINCT CONCEPT, APPLICATION, AND SUB-TOPIC across the draft list (aim for 8–24 crisp study milestones):
+- STRICTLY PRESERVE chronological study order (first-taught to last-taught across files). NEVER sort alphabetically.
+- DO NOT drop distinct specialized topics just to shrink the list (e.g. keep Thermal Batteries, Battery Engineering & Hazards, Solar/Biological Cells, Colorimetric Estimation of Iron, etc.).
+- Remove worked-example / practice-problem items and merge trivially overlapping sub-steps into their parent concept.
+- Record "sourceIndices": array of 1-based draft item numbers merged into each milestone so page numbers and source PDF attribution are preserved cleanly, plus the merged startPage and endPage.
 
 Return STRICT JSON ONLY:
 {
   "topics": [
-    { "name": "Milestone 1", "startPage": 2, "endPage": 4 }
+    { "name": "Milestone 1", "startPage": 2, "endPage": 4, "sourceIndices": [1, 2] }
   ]
 }`,
         },
@@ -498,7 +523,8 @@ Return STRICT JSON ONLY:
                 t.startPage != null
                   ? ` (p.${t.startPage}${t.endPage && t.endPage !== t.startPage ? `-${t.endPage}` : ""})`
                   : "";
-              return `${i + 1}. ${t.name}${p}`;
+              const src = t.noteTitle ? ` [${t.noteTitle}]` : "";
+              return `${i + 1}. ${t.name}${p}${src}`;
             })
             .join("\n"),
         },

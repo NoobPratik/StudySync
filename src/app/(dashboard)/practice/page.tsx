@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
 import {
   Layers,
   FileCheck2,
@@ -21,15 +20,17 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Play,
+  Trophy,
+  Flame,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { SegmentedControl } from "@/components/ui/studio-controls";
 import {
   Select,
   SelectContent,
@@ -49,8 +50,7 @@ import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn, formatDate, formatDuration } from "@/lib/utils";
-import { StudyHeroEmblem, OrbitalIllustration } from "@/components/ui/study-emblem";
-import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
+import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 
 interface Subject {
@@ -126,11 +126,13 @@ interface MockExam {
 
 export default function PracticePage() {
   const { aiEnabled, loaded: aiStatusLoaded } = useAiStatus();
+  const [activeTab, setActiveTab] = useState<"flashcards" | "mock-exams">("flashcards");
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
   const [samplePapers, setSamplePapers] = useState<SamplePaper[]>([]);
   const [mockExams, setMockExams] = useState<MockExam[]>([]);
   const [loading, setLoading] = useState(true);
+  const [nowMs, setNowMs] = useState(0);
 
   // Flashcard generation form
   const fcAbortRef = useRef<AbortController | null>(null);
@@ -183,6 +185,7 @@ export default function PracticePage() {
         fetch("/api/sample-papers"),
         fetch("/api/mock-exams"),
       ]);
+      setNowMs(Date.now());
       if (sRes.ok) {
         const sj = await sRes.json();
         const subs: Subject[] = sj.subjects || [];
@@ -204,6 +207,16 @@ export default function PracticePage() {
 
   useEffect(() => {
     let active = true;
+    const requestedTab =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("tab")
+        : null;
+    if (requestedTab === "exams") {
+      setTimeout(() => {
+        if (active) setActiveTab("mock-exams");
+      }, 0);
+    }
+
     Promise.all([
       fetch("/api/subjects"),
       fetch("/api/flashcards"),
@@ -212,6 +225,7 @@ export default function PracticePage() {
     ])
       .then(async ([sRes, dRes, pRes, eRes]) => {
         if (!active) return;
+        setNowMs(Date.now());
         if (sRes.ok) {
           const subs: Subject[] = (await sRes.json()).subjects || [];
           if (active) {
@@ -521,6 +535,30 @@ export default function PracticePage() {
     loadAll();
   }
 
+  const retentionMetrics = useMemo(() => {
+    let totalCards = 0;
+    let dueCards = 0;
+    for (const d of decks) {
+      for (const c of d.cards) {
+        totalCards += 1;
+        if (nowMs > 0 && new Date(c.nextReviewAt).getTime() <= nowMs) {
+          dueCards += 1;
+        }
+      }
+    }
+    const scored = mockExams.filter((m) => m.score !== null && m.totalMarks > 0);
+    const avgPct =
+      scored.length > 0
+        ? Math.round(
+            scored.reduce(
+              (acc, m) => acc + ((m.score || 0) / m.totalMarks) * 100,
+              0,
+            ) / scored.length,
+          )
+        : null;
+    return { totalCards, dueCards, avgPct };
+  }, [decks, mockExams, nowMs]);
+
   const selectedFcSubject = subjects.find((s) => s.id === fcSubjectId);
   const selectedExSubject = subjects.find((s) => s.id === exSubjectId);
   const matchingSamplePapers = samplePapers.filter(
@@ -598,46 +636,91 @@ export default function PracticePage() {
   }
 
   return (
-    <div className="space-y-6">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col sm:flex-row sm:items-end justify-between gap-4"
-      >
-        <div>
-          <StudyHeroEmblem icon={Layers} eyebrow="Active Recall & Assessment" accentColor="emerald" />
-          <h1 className="text-2xl sm:text-3xl font-bold">
-            AI <span className="gradient-text">Practice Studio</span>
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Spaced-repetition Flashcards & PYQ-matched Mock Exams built from your
-            notes and syllabus
-          </p>
+    <div className="space-y-5">
+      <PageHeader
+        icon={Layers}
+        eyebrow="Active Recall & Assessment"
+        accentColor="emerald"
+        title={
+          <>
+            Practice <span className="gradient-text">Studio</span>
+          </>
+        }
+        description="Spaced-repetition decks and PYQ-calibrated mock papers built directly from your uploaded syllabus and notes."
+        primaryAction={
+          <SegmentedControl
+            value={activeTab}
+            onChange={(v) => setActiveTab(v as "flashcards" | "mock-exams")}
+            options={[
+              { value: "flashcards", label: `Flashcards (${decks.length})` },
+              { value: "mock-exams", label: `Mock Exams (${mockExams.length})` },
+            ]}
+          />
+        }
+      />
+
+      {/* Retention Telemetry Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="studio-shell px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Total Cards
+            </p>
+            <p className="text-xl font-bold tabular-nums mt-0.5">
+              {retentionMetrics.totalCards}
+            </p>
+          </div>
+          <Layers className="h-4 w-4 text-primary" />
         </div>
-        <AiLogsButton />
-      </motion.div>
 
-      <Tabs defaultValue="flashcards" className="space-y-5">
-        <TabsList>
-          <TabsTrigger value="flashcards" className="gap-1.5">
-            <Layers className="h-4 w-4" />
-            AI Flashcards ({decks.length})
-          </TabsTrigger>
-          <TabsTrigger value="mock-exams" className="gap-1.5">
-            <FileCheck2 className="h-4 w-4" />
-            PYQ Mock Exams ({mockExams.length})
-          </TabsTrigger>
-        </TabsList>
+        <div className="studio-shell px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Cards Due
+            </p>
+            <p className="text-xl font-bold tabular-nums text-amber-300 mt-0.5">
+              {retentionMetrics.dueCards}
+            </p>
+          </div>
+          <Flame className="h-4 w-4 text-amber-400" />
+        </div>
 
-        {/* ─── TAB 1: FLASHCARDS ─────────────────────────────────────────── */}
-        <TabsContent value="flashcards" className="space-y-6 mt-0">
-          <div className="studio-shell gradient-border p-5 sm:p-6">
+        <div className="studio-shell px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Mock Papers
+            </p>
+            <p className="text-xl font-bold tabular-nums mt-0.5">
+              {mockExams.length}
+            </p>
+          </div>
+          <FileCheck2 className="h-4 w-4 text-emerald-400" />
+        </div>
+
+        <div className="studio-shell px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Avg Mock Score
+            </p>
+            <p className="text-xl font-bold tabular-nums mt-0.5">
+              {retentionMetrics.avgPct !== null ? `${retentionMetrics.avgPct}%` : "—"}
+            </p>
+          </div>
+          <Trophy className="h-4 w-4 text-fuchsia-400" />
+        </div>
+      </div>
+
+      {/* ─── FLASHCARDS STUDIO ─────────────────────────────────────────────── */}
+      {activeTab === "flashcards" ? (
+        <div className="space-y-5">
+          {/* Compact Generator Strip */}
+          <div className="studio-shell p-4 sm:p-5">
             <form
               onSubmit={handleGenerateDeck}
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5 items-end"
             >
               <div className="flex flex-col gap-1.5 lg:col-span-4">
-                <Label className="text-xs leading-none">Subject</Label>
+                <Label className="text-xs text-muted-foreground">Subject</Label>
                 <Select
                   value={fcSubjectId}
                   onValueChange={(v) => {
@@ -645,7 +728,7 @@ export default function PracticePage() {
                     setFcModuleId("ALL");
                   }}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger className="h-9 bg-black/25 border-white/10">
                     <SelectValue placeholder="Select subject" />
                   </SelectTrigger>
                   <SelectContent>
@@ -659,15 +742,13 @@ export default function PracticePage() {
               </div>
 
               <div className="flex flex-col gap-1.5 lg:col-span-4">
-                <Label className="text-xs leading-none">Module Scope</Label>
+                <Label className="text-xs text-muted-foreground">Module Scope</Label>
                 <Select value={fcModuleId} onValueChange={setFcModuleId}>
-                  <SelectTrigger>
+                  <SelectTrigger className="h-9 bg-black/25 border-white/10">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="ALL">
-                      All Modules (Prioritize Remaining)
-                    </SelectItem>
+                    <SelectItem value="ALL">All Modules (Prioritize Remaining)</SelectItem>
                     {(selectedFcSubject?.modules || []).map((m) => (
                       <SelectItem key={m.id} value={m.id}>
                         {m.name}
@@ -678,12 +759,12 @@ export default function PracticePage() {
               </div>
 
               <div className="flex flex-col gap-1.5 lg:col-span-2">
-                <Label className="text-xs leading-none">Cards</Label>
+                <Label className="text-xs text-muted-foreground">Deck Size</Label>
                 <Select
                   value={String(fcCount)}
                   onValueChange={(v) => setFcCount(Number(v))}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger className="h-9 bg-black/25 border-white/10">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -694,150 +775,174 @@ export default function PracticePage() {
                 </Select>
               </div>
 
-              <div className="flex flex-col gap-1.5 lg:col-span-2">
-                <span
-                  aria-hidden="true"
-                  className="hidden lg:block text-xs leading-none opacity-0 select-none"
+              <div className="lg:col-span-2 flex items-center gap-2">
+                <Button
+                  type="submit"
+                  variant="glow"
+                  size="sm"
+                  className="flex-1 h-9"
+                  disabled={generatingDeck}
                 >
-                  Action
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="submit"
-                    variant="glow"
-                    className="flex-1 h-10"
-                    disabled={generatingDeck}
-                  >
-                    {generatingDeck ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {aiElapsed}s
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="h-4 w-4" /> Generate
-                      </>
-                    )}
-                  </Button>
-                  {generatingDeck && (
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="icon"
-                      className="h-10 w-10 shrink-0"
-                      onClick={stopDeckGeneration}
-                      title="Stop generation"
-                    >
-                      <Square className="h-4 w-4" />
-                    </Button>
+                  {generatingDeck ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {aiElapsed}s
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5" /> Generate
+                    </>
                   )}
-                </div>
+                </Button>
+                {generatingDeck && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="icon"
+                    className="h-9 w-9 shrink-0"
+                    onClick={stopDeckGeneration}
+                    title="Stop generation"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                  </Button>
+                )}
               </div>
             </form>
           </div>
 
+          {/* Flashcard Decks Grid */}
           {loading ? (
-            <div className="h-44 rounded-xl shimmer" />
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-44 rounded-2xl shimmer" />
+              ))}
+            </div>
           ) : decks.length === 0 ? (
-            <Card className="p-10 sm:p-12 text-center space-y-3">
-              <OrbitalIllustration className="h-24 w-24 mx-auto animate-float" />
+            <div className="studio-shell p-12 text-center space-y-3">
+              <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center mx-auto">
+                <Layers className="h-5 w-5 text-primary" />
+              </div>
               <div className="space-y-1">
-                <h3 className="text-lg font-semibold">No flashcard decks yet</h3>
-                <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  Pick a subject above to generate spaced-repetition cards from
-                  your remaining topics and uploaded notes.
+                <h3 className="text-base font-semibold">No flashcard decks yet</h3>
+                <p className="text-xs text-muted-foreground max-w-sm mx-auto">
+                  Select a subject above to generate active-recall flashcards grounded in your lecture PDFs.
                 </p>
               </div>
-            </Card>
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {decks.map((deck) => {
-                const dueCount = deck.cards.filter(
-                  (c) => new Date(c.nextReviewAt) <= new Date(),
+                const dueCount =
+                  nowMs > 0
+                    ? deck.cards.filter(
+                        (c) => new Date(c.nextReviewAt).getTime() <= nowMs,
+                      ).length
+                    : deck.cards.length;
+                const masteredCount = deck.cards.filter(
+                  (c) => c.repetitions >= 2,
                 ).length;
+                const masteryPct =
+                  deck.cards.length > 0
+                    ? Math.round((masteredCount / deck.cards.length) * 100)
+                    : 0;
 
                 return (
-                  <Card
+                  <div
                     key={deck.id}
-                    className="p-5 sm:p-6 flex flex-col justify-between gap-4 hover:border-primary/40 transition-colors"
+                    className="studio-shell overflow-hidden flex flex-col justify-between border-l-4"
+                    style={{ borderLeftColor: deck.subject?.color || "#7C3AED" }}
                   >
-                    <div className="space-y-2.5">
+                    <div className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-semibold text-base text-foreground leading-snug">
-                          {deck.title}
-                        </h3>
+                        <div className="min-w-0">
+                          <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground truncate block">
+                            {deck.subject?.name || "General"}
+                          </span>
+                          <h3 className="text-sm font-semibold text-foreground truncate mt-0.5">
+                            {deck.title}
+                          </h3>
+                        </div>
+
                         <button
+                          type="button"
                           onClick={() => deleteDeck(deck.id)}
-                          className="text-muted-foreground hover:text-destructive cursor-pointer shrink-0 p-1 -m-1"
-                          aria-label="Delete deck"
+                          className="text-muted-foreground hover:text-rose-400 p-1 cursor-pointer shrink-0"
+                          title="Delete deck"
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {deck.subject && (
-                          <Badge
-                            variant="outline"
-                            style={{
-                              borderColor: `${deck.subject.color}60`,
-                              color: deck.subject.color,
-                            }}
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] tabular-nums">
+                          <span className="text-muted-foreground">
+                            {deck.cards.length} cards · {masteryPct}% mastered
+                          </span>
+                          <span
+                            className={cn(
+                              "font-mono font-medium",
+                              dueCount > 0 ? "text-amber-300" : "text-emerald-400",
+                            )}
                           >
-                            {deck.subject.code || deck.subject.name}
-                          </Badge>
-                        )}
-                        <Badge variant="outline">
-                          {deck.cards.length} cards
-                        </Badge>
-                        {dueCount > 0 && (
-                          <Badge variant="default">{dueCount} due</Badge>
-                        )}
+                            {dueCount > 0 ? `${dueCount} due` : "Caught up"}
+                          </span>
+                        </div>
+                        <div className="h-1 rounded-full bg-white/[0.07] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${masteryPct}%`,
+                              backgroundColor: deck.subject?.color || "#10B981",
+                            }}
+                          />
+                        </div>
                       </div>
-                      {deck.source && (
-                        <p className="text-xs text-muted-foreground truncate">
-                          Source: {deck.source}
-                        </p>
-                      )}
                     </div>
 
-                    <Button
-                      variant="glow"
-                      size="sm"
-                      className="w-full"
-                      onClick={() => {
-                        setStudyDeck(deck);
-                        setStudyIdx(0);
-                        setFlipped(false);
-                      }}
-                    >
-                      Study Deck
-                    </Button>
-                  </Card>
+                    <div className="px-4 py-2.5 border-t border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        Created {formatDate(deck.createdAt)}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant={dueCount > 0 ? "glow" : "outline"}
+                        className="h-7 px-3 text-xs"
+                        disabled={deck.cards.length === 0}
+                        onClick={() => {
+                          setStudyDeck(deck);
+                          setStudyIdx(0);
+                          setFlipped(false);
+                        }}
+                      >
+                        <Play className="h-3 w-3" /> Study
+                      </Button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
           )}
-        </TabsContent>
-
-        {/* ─── TAB 2: PYQ MOCK EXAMS ─────────────────────────────────────── */}
-        <TabsContent value="mock-exams" className="space-y-6 mt-0">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
-            {/* Generator Form */}
-            <div className="studio-shell gradient-border lg:col-span-2 p-5 sm:p-6 flex flex-col justify-between space-y-5">
-              <div className="flex items-start justify-between flex-wrap gap-3">
+        </div>
+      ) : (
+        /* ─── MOCK EXAMS STUDIO ─────────────────────────────────────────── */
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left 7 Cols: Mock Exam Setter */}
+            <div className="studio-shell lg:col-span-7 p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h3 className="font-semibold text-base">
-                    Generate PYQ-Matched Mock Paper
-                  </h3>
+                  <h2 className="text-sm font-semibold">
+                    PYQ-Calibrated Paper Generator
+                  </h2>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Mimics your uploaded Previous Year / Sample Question Paper
-                    pattern using your scoped syllabus &amp; lecture notes.
+                    Matches university question structure, section split, and mark weights.
                   </p>
                 </div>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
+                  className="h-8 text-xs shrink-0"
                   onClick={() => {
                     setPyqSubjectId(exSubjectId || "NONE");
                     setPyqOpen(true);
@@ -847,10 +952,10 @@ export default function PracticePage() {
                 </Button>
               </div>
 
-              <form onSubmit={handleGenerateExam} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="flex flex-col gap-1.5">
-                    <Label className="text-xs leading-none">Subject</Label>
+              <form onSubmit={handleGenerateExam} className="space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Subject</Label>
                     <Select
                       value={exSubjectId}
                       onValueChange={(v) => {
@@ -859,7 +964,7 @@ export default function PracticePage() {
                         setExSampleId("NONE");
                       }}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger className="h-9 bg-black/25 border-white/10">
                         <SelectValue placeholder="Select subject" />
                       </SelectTrigger>
                       <SelectContent>
@@ -872,10 +977,10 @@ export default function PracticePage() {
                     </Select>
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <Label className="text-xs leading-none">Module Scope</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Module Scope</Label>
                     <Select value={exModuleId} onValueChange={setExModuleId}>
-                      <SelectTrigger>
+                      <SelectTrigger className="h-9 bg-black/25 border-white/10">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -889,16 +994,14 @@ export default function PracticePage() {
                     </Select>
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <Label className="text-xs leading-none">PYQ Pattern</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">PYQ Template</Label>
                     <Select value={exSampleId} onValueChange={setExSampleId}>
-                      <SelectTrigger>
+                      <SelectTrigger className="h-9 bg-black/25 border-white/10">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="NONE">
-                          Standard Pattern
-                        </SelectItem>
+                        <SelectItem value="NONE">Standard Pattern</SelectItem>
                         {matchingSamplePapers.map((p) => (
                           <SelectItem key={p.id} value={p.id}>
                             {p.title}
@@ -909,47 +1012,56 @@ export default function PracticePage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                  <div className="flex flex-col gap-1.5">
-                    <Label className="text-xs leading-none">Total Marks</Label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Total Marks</Label>
                     <Input
                       type="number"
                       min={10}
                       max={200}
                       value={exMarks}
                       onChange={(e) => setExMarks(Number(e.target.value))}
+                      className="h-9 bg-black/25 border-white/10 tabular-nums"
                     />
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label className="text-xs leading-none">Duration (min)</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Duration (min)</Label>
                     <Input
                       type="number"
                       min={15}
                       max={240}
                       value={exDuration}
                       onChange={(e) => setExDuration(Number(e.target.value))}
+                      className="h-9 bg-black/25 border-white/10 tabular-nums"
                     />
                   </div>
-                  <div className="flex flex-col gap-1.5 col-span-2 sm:col-span-1">
-                    <Label className="text-xs leading-none">Focus (optional)</Label>
+                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
+                    <Label className="text-xs text-muted-foreground">Focus (optional)</Label>
                     <Input
-                      placeholder="e.g. Derivations & proofs"
+                      placeholder="e.g. Numericals & proofs"
                       value={exInstructions}
                       onChange={(e) => setExInstructions(e.target.value)}
+                      className="h-9 bg-black/25 border-white/10"
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 pt-1">
-                  <Button type="submit" variant="glow" disabled={generatingExam}>
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    type="submit"
+                    variant="glow"
+                    size="sm"
+                    className="h-9"
+                    disabled={generatingExam}
+                  >
                     {generatingExam ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Generating Mock Paper ({aiElapsed}s)
+                        Crafting Paper ({aiElapsed}s)
                       </>
                     ) : (
                       <>
-                        <Sparkles className="h-4 w-4" /> Generate Mock Exam
+                        <Sparkles className="h-4 w-4" /> Generate Mock Paper
                       </>
                     )}
                   </Button>
@@ -958,6 +1070,7 @@ export default function PracticePage() {
                       type="button"
                       variant="destructive"
                       size="sm"
+                      className="h-9"
                       onClick={stopExamGeneration}
                     >
                       <Square className="h-3.5 w-3.5" /> Stop
@@ -967,147 +1080,153 @@ export default function PracticePage() {
               </form>
             </div>
 
-            {/* Saved PYQs List */}
-            <div className="studio-shell p-5 sm:p-6 flex flex-col justify-between space-y-3">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-semibold text-base">Saved PYQ Papers</h3>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-xs"
-                    onClick={() => {
-                      setPyqSubjectId(exSubjectId || "NONE");
-                      setPyqOpen(true);
-                    }}
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add
-                  </Button>
-                </div>
-                {samplePapers.length === 0 ? (
-                  <p className="text-xs text-muted-foreground py-6 leading-relaxed">
-                    Upload previous year papers (PDF/DOCX/TXT) so AI matches your
-                    university&apos;s exact question style & mark distribution.
-                  </p>
-                ) : (
-                  <div className="space-y-2 max-h-[250px] overflow-y-auto pr-1">
-                    {samplePapers.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-glass-border/60 bg-muted/35 p-3 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-medium truncate">{p.title}</p>
-                          <p className="text-[11px] text-muted-foreground truncate">
-                            {p.subject?.name || "General"}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() => deleteSamplePaper(p.id)}
-                          className="text-muted-foreground hover:text-destructive cursor-pointer shrink-0 p-1"
-                          aria-label="Delete PYQ paper"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+            {/* Right 5 Cols: Saved PYQ Reference Vault */}
+            <div className="studio-shell lg:col-span-5 overflow-hidden">
+              <div className="px-4 py-3 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
+                <span className="text-xs font-semibold">Saved PYQ Papers</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs text-primary"
+                  onClick={() => {
+                    setPyqSubjectId(exSubjectId || "NONE");
+                    setPyqOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add
+                </Button>
               </div>
-              <p className="text-[11px] text-muted-foreground pt-2 border-t border-glass-border/50">
-                {samplePapers.length} sample paper{samplePapers.length === 1 ? "" : "s"} stored
-              </p>
+
+              {samplePapers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-muted-foreground leading-relaxed">
+                  Upload previous year question papers (PDF/DOCX/TXT) so the mock setter replicates exact section marks.
+                </div>
+              ) : (
+                <div className="divide-y divide-white/[0.06] max-h-[260px] overflow-y-auto">
+                  {samplePapers.map((p) => (
+                    <div
+                      key={p.id}
+                      className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-white/[0.02]"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium truncate text-foreground">
+                          {p.title}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          {p.subject?.name || "General"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => deleteSamplePaper(p.id)}
+                        className="text-muted-foreground hover:text-rose-400 cursor-pointer shrink-0 p-1"
+                        aria-label="Delete PYQ paper"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Past Mock Exams */}
-          {mockExams.length === 0 && !loading ? (
-            <Card className="p-10 text-center space-y-2">
-              <FileCheck2 className="h-9 w-9 text-muted-foreground mx-auto" />
-              <h3 className="text-base font-semibold">No mock exams yet</h3>
-              <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                Configure your subject, module scope, marks, and optional PYQ pattern above to generate a timed practice paper with a complete answer key.
-              </p>
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {mockExams.map((ex) => (
-                <Card
-                  key={ex.id}
-                  className="p-5 sm:p-6 flex flex-col justify-between gap-4 hover:border-primary/40 transition-colors"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-semibold text-base text-foreground leading-snug">
-                        {ex.title}
-                      </h3>
-                      <button
-                        onClick={() => deleteMockExam(ex.id)}
-                        className="text-muted-foreground hover:text-destructive cursor-pointer shrink-0 p-1 -m-1"
-                        aria-label="Delete mock exam"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {ex.subject && (
-                        <Badge variant="outline">
-                          {ex.subject.code || ex.subject.name}
-                        </Badge>
-                      )}
-                      <Badge variant="outline">{ex.totalMarks} Marks</Badge>
-                      <Badge variant="outline">{ex.durationMinutes} min</Badge>
-                      {ex.score !== null && (
-                        <Badge variant="success">
-                          Score: {ex.score}/{ex.totalMarks}
-                        </Badge>
-                      )}
-                    </div>
-                    {ex.samplePaper && (
-                      <p className="text-xs text-accent truncate">
-                        Pattern: {ex.samplePaper.title}
-                      </p>
-                    )}
-                    <p className="text-[11px] text-muted-foreground">
-                      {formatDate(ex.createdAt)}
-                    </p>
-                  </div>
-
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => openExamRunner(ex)}
-                  >
-                    Open Exam Paper
-                  </Button>
-                </Card>
-              ))}
+          {/* Generated Mock Exam Archive Table */}
+          <section className="studio-shell overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Generated Mock Exams</h2>
+              <span className="text-xs font-mono tabular-nums text-muted-foreground">
+                {mockExams.length} papers
+              </span>
             </div>
-          )}
-        </TabsContent>
-      </Tabs>
 
-      {/* ─── FLASHCARD STUDY MODAL (3D Fixed-Height Flip) ────────────────── */}
+            {mockExams.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <p className="text-sm text-muted-foreground">No mock papers generated yet.</p>
+                <p className="text-xs text-muted-foreground">
+                  Use the paper generator above to practice with timed university-style questions.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {mockExams.map((exam) => (
+                  <div
+                    key={exam.id}
+                    className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-foreground truncate">
+                        {exam.title}
+                      </p>
+                      <div className="flex items-center gap-2 text-[11px] text-muted-foreground mt-0.5 flex-wrap">
+                        <span>{exam.subject?.name || "General"}</span>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">
+                          {exam.totalMarks} marks · {exam.durationMinutes}m
+                        </span>
+                        {exam.samplePaper && (
+                          <>
+                            <span>·</span>
+                            <span className="text-accent truncate">
+                              PYQ: {exam.samplePaper.title}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {exam.score !== null && (
+                        <Badge variant="success" className="font-mono tabular-nums text-[11px]">
+                          {exam.score}/{exam.totalMarks}
+                        </Badge>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => openExamRunner(exam)}
+                      >
+                        Attempt Paper
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-8 w-8 text-muted-foreground hover:text-rose-400"
+                        onClick={() => deleteMockExam(exam.id)}
+                        title="Delete mock exam"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* ─── FLASHCARD STUDY RUNNER MODAL ──────────────────────────────────── */}
       <Dialog
         open={Boolean(studyDeck)}
         onOpenChange={(o) => !o && setStudyDeck(null)}
       >
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle className="truncate">{studyDeck?.title}</DialogTitle>
+            <DialogTitle className="flex items-center justify-between pr-6">
+              <span className="truncate">{studyDeck?.title}</span>
+              <Badge variant="outline" className="tabular-nums">
+                {studyIdx + 1} / {studyDeck?.cards.length}
+              </Badge>
+            </DialogTitle>
             <DialogDescription>
-              Card {studyIdx + 1} of {studyDeck?.cards.length || 0} • Press{" "}
-              <kbd className="rounded border border-glass-border px-1 py-0.5 text-[10px]">
-                Space
-              </kbd>{" "}
-              or click card to flip
+              Space / Enter flips · Keys 1–4 rate recall · or click card to flip
             </DialogDescription>
           </DialogHeader>
 
           {studyDeck && studyDeck.cards[studyIdx] && (
             <div className="space-y-4">
-              {/* Session Progress Bar + Prev/Next */}
               <div className="flex items-center gap-3">
                 <Button
                   type="button"
@@ -1119,7 +1238,6 @@ export default function PracticePage() {
                     setFlipped(false);
                     setStudyIdx((i) => Math.max(0, i - 1));
                   }}
-                  title="Previous card"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </Button>
@@ -1143,13 +1261,11 @@ export default function PracticePage() {
                       Math.min(studyDeck.cards.length - 1, i + 1),
                     );
                   }}
-                  title="Skip to next card"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </Button>
               </div>
 
-              {/* Fixed-Height 3D Perspective Flip Container */}
               <div className="perspective-1200 h-[290px] sm:h-[310px] w-full">
                 <div
                   onClick={() => setFlipped((f) => !f)}
@@ -1158,7 +1274,6 @@ export default function PracticePage() {
                     flipped && "rotate-y-180",
                   )}
                 >
-                  {/* FRONT FACE (Question) */}
                   <div className="absolute inset-0 backface-hidden rounded-2xl border border-primary/40 bg-gradient-to-br from-[#161634] to-[#0f0f24] p-5 sm:p-6 flex flex-col justify-between shadow-xl">
                     <div className="flex items-center justify-between text-xs text-muted-foreground gap-2 shrink-0">
                       <Badge variant="outline" className="border-primary/40 text-primary">
@@ -1184,7 +1299,6 @@ export default function PracticePage() {
                     </p>
                   </div>
 
-                  {/* BACK FACE (Answer) */}
                   <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-[#102124] to-[#0e1528] p-5 sm:p-6 flex flex-col justify-between shadow-xl">
                     <div className="flex items-center justify-between text-xs text-muted-foreground gap-2 shrink-0">
                       <Badge variant="success">Answer &amp; Key Formula</Badge>
@@ -1208,7 +1322,6 @@ export default function PracticePage() {
                 </div>
               </div>
 
-              {/* Fixed-Height Footer Action Slot (buttons never shift!) */}
               <div className="min-h-[54px] flex items-center">
                 {flipped ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full">
@@ -1383,12 +1496,11 @@ export default function PracticePage() {
 
           {activeExam && activeParsedExam && (
             <div className="space-y-5">
-              {/* Timer + Paper Controls + Self-Grade Bar */}
               <div className="flex flex-col gap-3 rounded-xl border border-glass-border bg-muted/35 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2">
                     <Clock className="h-4 w-4 text-primary" />
-                    <span className="font-mono font-bold text-base">
+                    <span className="font-mono font-bold tabular-nums text-base">
                       {formatDuration(examSecondsLeft)}
                     </span>
                     <Button
@@ -1444,7 +1556,7 @@ export default function PracticePage() {
                       placeholder={`Score / ${activeExam.totalMarks}`}
                       value={scoreInput}
                       onChange={(e) => setScoreInput(e.target.value)}
-                      className="w-28 h-8 text-xs"
+                      className="w-28 h-8 text-xs tabular-nums"
                     />
                     <Button size="sm" variant="glow" className="h-8 text-xs" onClick={saveExamScore}>
                       <CheckCircle2 className="h-3.5 w-3.5" /> Save Score
@@ -1453,7 +1565,6 @@ export default function PracticePage() {
                 </div>
               </div>
 
-              {/* Exam Sections */}
               <div className="space-y-6">
                 {activeParsedExam.sections.map((sec, sIdx) => (
                   <div key={sIdx} className="space-y-3">
@@ -1484,7 +1595,7 @@ export default function PracticePage() {
                                 </span>
                                 <MarkdownRenderer content={q.question} />
                               </div>
-                              <Badge variant="outline" className="shrink-0">
+                              <Badge variant="outline" className="shrink-0 tabular-nums">
                                 {q.marks} Marks
                               </Badge>
                             </div>

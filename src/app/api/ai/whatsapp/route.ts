@@ -8,6 +8,7 @@ import {
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const ACADEMIC_KEYWORDS =
   /\b(assignment|assign|submit|submission|due|deadline|exam|test|quiz|viva|lab|record|mid[\s-]?sem|end[\s-]?sem|project|presentation|ppt|pdf|notes|module|syllabus|holiday|lecture|class|cancelled|rescheduled|room|tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
@@ -74,9 +75,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const [subjects, cfg] = await Promise.all([
       prisma.subject.findMany({
-        where: { userId: user.id },
+        where: { userId: user.id, termId: activeTerm.id },
         select: { id: true, name: true, code: true },
       }),
       getUserAiConfig(user.id),

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { motion } from "framer-motion";
 import { format } from "date-fns";
 import {
   Plus,
@@ -24,10 +23,17 @@ import {
   Square,
   Brain,
   X,
+  FileDown,
+  UserCheck,
+  Search,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { DateInputDDMMYYYY } from "@/components/ui/date-input";
+import {
+  StudioCheckbox,
+  TimePickerInput,
+} from "@/components/ui/studio-controls";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -48,19 +54,18 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
-import { StudyHeroEmblem } from "@/components/ui/study-emblem";
+import { PageHeader } from "@/components/ui/page-header";
 import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
-import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import { readSseStream } from "@/lib/sse-client";
+import { exportElementAsPdf, type PdfStudentMeta } from "@/lib/export-pdf";
 import {
   cn,
   formatDateTime,
   formatRelativeTime,
   getDeadlineColor,
-  getPriorityColor,
 } from "@/lib/utils";
 
 interface SubjectOption {
@@ -135,11 +140,26 @@ const DEADLINE_TYPES = [
   { value: "OTHER", label: "Other" },
 ];
 
+function priorityIndicator(priority: DeadlineItem["priority"]) {
+  switch (priority) {
+    case "URGENT":
+      return { dot: "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.75)]", label: "Urgent" };
+    case "HIGH":
+      return { dot: "bg-amber-400", label: "High" };
+    case "MEDIUM":
+      return { dot: "bg-indigo-400", label: "Medium" };
+    default:
+      return { dot: "bg-slate-500", label: "Low" };
+  }
+}
+
 export default function DeadlinesPage() {
   const [deadlines, setDeadlines] = useState<DeadlineItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [nowMs, setNowMs] = useState<number>(0);
 
+  const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
 
@@ -173,9 +193,10 @@ export default function DeadlinesPage() {
   const [waMaterials, setWaMaterials] = useState<ExtractedMaterial[]>([]);
   const [waImporting, setWaImporting] = useState(false);
 
-  // AI Assignment Answer Solver Modal
+  // AI Assignment & Project Answer Solver Modal
   const assignFileRef = useRef<HTMLInputElement>(null);
   const solverAbortRef = useRef<AbortController | null>(null);
+  const solverAnswerRef = useRef<HTMLDivElement>(null);
   const [helperTarget, setHelperTarget] = useState<DeadlineItem | null>(null);
   const [helperMode, setHelperMode] = useState<
     "answer" | "project_report" | "viva_prep"
@@ -184,6 +205,8 @@ export default function DeadlinesPage() {
   const [solverFile, setSolverFile] = useState<File | null>(null);
   const [useWebSearch, setUseWebSearch] = useState(true);
   const [helperThink, setHelperThink] = useState(true);
+  const [includeProfileHeader, setIncludeProfileHeader] = useState(true);
+  const [studentMeta, setStudentMeta] = useState<PdfStudentMeta | null>(null);
   const [helperLoading, setHelperLoading] = useState(false);
   const [helperAnswer, setHelperAnswer] = useState("");
   const [helperThinking, setHelperThinking] = useState("");
@@ -197,6 +220,16 @@ export default function DeadlinesPage() {
   const aiElapsed = useElapsedSeconds(helperLoading || waParsing);
   const { upsertExternalTask } = useBackgroundAi();
   const { aiEnabled } = useAiStatus();
+
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const t = setTimeout(tick, 0);
+    const interval = setInterval(tick, 30000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(interval);
+    };
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -221,8 +254,12 @@ export default function DeadlinesPage() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetch("/api/deadlines"), fetch("/api/subjects")])
-      .then(async ([dRes, sRes]) => {
+    Promise.all([
+      fetch("/api/deadlines"),
+      fetch("/api/subjects"),
+      fetch("/api/profile"),
+    ])
+      .then(async ([dRes, sRes, pRes]) => {
         if (!active) return;
         if (dRes.ok) {
           const dJson = await dRes.json();
@@ -231,6 +268,22 @@ export default function DeadlinesPage() {
         if (sRes.ok) {
           const sJson = await sRes.json();
           if (active) setSubjects(sJson.subjects || []);
+        }
+        if (pRes.ok) {
+          const pJson = await pRes.json();
+          if (active && pJson?.user) {
+            setStudentMeta({
+              name: pJson.user.name,
+              institution: pJson.profile?.institution || null,
+              program: pJson.profile?.program || null,
+              branch: pJson.profile?.branch || null,
+              year: pJson.profile?.year || null,
+              semester: pJson.profile?.semester || null,
+              section: pJson.profile?.section || null,
+              rollNo: pJson.profile?.rollNo || null,
+              usn: pJson.profile?.usn || null,
+            });
+          }
         }
       })
       .catch(() => {
@@ -245,30 +298,63 @@ export default function DeadlinesPage() {
   }, []);
 
   const filteredDeadlines = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return deadlines.filter((d) => {
       if (statusFilter === "OVERDUE") {
         if (d.status === "COMPLETED") return false;
-        if (new Date(d.dueAt) >= new Date()) return false;
+        if (nowMs > 0 && new Date(d.dueAt).getTime() >= nowMs) return false;
       } else if (statusFilter !== "ALL" && d.status !== statusFilter) {
         return false;
       }
       if (typeFilter !== "ALL" && d.deadlineType !== typeFilter) return false;
+      if (q) {
+        const matchTitle = d.title.toLowerCase().includes(q);
+        const matchSub =
+          d.subject?.name.toLowerCase().includes(q) ||
+          (d.subject?.code || "").toLowerCase().includes(q);
+        if (!matchTitle && !matchSub) return false;
+      }
       return true;
     });
-  }, [deadlines, statusFilter, typeFilter]);
+  }, [deadlines, statusFilter, typeFilter, searchQuery, nowMs]);
+
+  const groupedDeadlines = useMemo(() => {
+    const urgentWindowMs = nowMs > 0 ? nowMs + 48 * 3600 * 1000 : 0;
+    const urgent: DeadlineItem[] = [];
+    const upcoming: DeadlineItem[] = [];
+    const completed: DeadlineItem[] = [];
+
+    for (const d of filteredDeadlines) {
+      if (d.status === "COMPLETED") {
+        completed.push(d);
+      } else if (urgentWindowMs > 0 && new Date(d.dueAt).getTime() <= urgentWindowMs) {
+        urgent.push(d);
+      } else {
+        upcoming.push(d);
+      }
+    }
+
+    return [
+      { key: "urgent", label: "Overdue & Due Within 48h", items: urgent, tone: "text-rose-300" },
+      { key: "upcoming", label: "Upcoming Queue", items: upcoming, tone: "text-muted-foreground" },
+      { key: "completed", label: "Completed", items: completed, tone: "text-emerald-400" },
+    ].filter((g) => g.items.length > 0);
+  }, [filteredDeadlines, nowMs]);
 
   const counts = useMemo(() => {
-    const now = new Date();
     return {
       all: deadlines.length,
       pending: deadlines.filter((d) => d.status === "PENDING").length,
       inProgress: deadlines.filter((d) => d.status === "IN_PROGRESS").length,
       completed: deadlines.filter((d) => d.status === "COMPLETED").length,
       overdue: deadlines.filter(
-        (d) => d.status !== "COMPLETED" && new Date(d.dueAt) < now,
+        (d) =>
+          d.status !== "COMPLETED" &&
+          nowMs > 0 &&
+          new Date(d.dueAt).getTime() < nowMs,
       ).length,
     };
-  }, [deadlines]);
+  }, [deadlines, nowMs]);
 
   function openNew() {
     setEditing(null);
@@ -354,6 +440,9 @@ export default function DeadlinesPage() {
       });
       if (!res.ok) throw new Error();
       toast.success(`Marked as ${next.replace("_", " ").toLowerCase()}`);
+      if (helperTarget?.id === item.id) {
+        setHelperTarget((prev) => (prev ? { ...prev, status: next } : null));
+      }
       loadData();
     } catch {
       toast.error("Failed to update status");
@@ -365,6 +454,7 @@ export default function DeadlinesPage() {
       const res = await fetch(`/api/deadlines/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error();
       toast.success("Deadline deleted");
+      if (helperTarget?.id === id) setHelperTarget(null);
       loadData();
     } catch {
       toast.error("Failed to delete deadline");
@@ -524,7 +614,7 @@ export default function DeadlinesPage() {
     }
   }
 
-  function openSolver(item: DeadlineItem) {
+  function openInspector(item: DeadlineItem) {
     setHelperTarget(item);
     const savedMode =
       item.aiAnswerMode === "project_report" ||
@@ -599,6 +689,7 @@ export default function DeadlinesPage() {
       fd.append("questions", solverQuestions);
       fd.append("useWebSearch", String(useWebSearch));
       fd.append("think", String(helperThink));
+      fd.append("includeProfileHeader", String(includeProfileHeader));
       fd.append("stream", "true");
       if (solverFile) fd.append("file", solverFile);
 
@@ -674,7 +765,7 @@ export default function DeadlinesPage() {
             subtitle: `Solution ready for ${targetItem.title}`,
             status: "done",
             actionLabel: "View Solution",
-            onOpenResult: () => openSolver(updatedItem),
+            onOpenResult: () => openInspector(updatedItem),
           });
         },
       });
@@ -717,75 +808,96 @@ export default function DeadlinesPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col sm:flex-row sm:items-end justify-between gap-4"
-      >
-        <div>
-          <StudyHeroEmblem icon={Target} eyebrow="Submissions & Exams" accentColor="amber" />
-          <h1 className="text-2xl sm:text-3xl font-bold">
-            {aiEnabled ? (
-              <>
-                Deadlines &amp; <span className="gradient-text">Assignment Solver</span>
-              </>
-            ) : (
-              <>
-                Deadlines &amp; <span className="gradient-text">Submissions</span>
-              </>
-            )}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            {aiEnabled
-              ? "Track exams & assignments, parse WhatsApp exports, and generate submission-ready answers grounded in your notes"
-              : "Track upcoming assignments, lab exams, mid-sems, and project deadlines"}
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <AiLogsButton />
-          {aiEnabled && (
-            <Button variant="outline" onClick={() => setWaOpen(true)}>
+    <div className="space-y-5">
+      <PageHeader
+        icon={Target}
+        eyebrow="Submissions & Exams"
+        accentColor="amber"
+        title={
+          aiEnabled ? (
+            <>
+              Deadlines &amp; <span className="gradient-text">Solver Studio</span>
+            </>
+          ) : (
+            <>
+              Deadlines &amp; <span className="gradient-text">Queue</span>
+            </>
+          )
+        }
+        description={
+          aiEnabled
+            ? "Grouped queue with one-click assignment solving, PDF export, and WhatsApp extraction."
+            : "Grouped submission tracker across assignments, lab exams, mid-sems, and projects."
+        }
+        secondaryAction={
+          aiEnabled ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 border-white/10"
+              onClick={() => setWaOpen(true)}
+            >
               <MessageSquareText className="h-4 w-4 text-emerald-400" />
               WhatsApp Import
             </Button>
-          )}
-          <Button variant="glow" onClick={openNew}>
+          ) : undefined
+        }
+        primaryAction={
+          <Button variant="glow" size="sm" className="h-9" onClick={openNew}>
             <Plus className="h-4 w-4" />
             New Deadline
           </Button>
-        </div>
-      </motion.div>
+        }
+      />
 
-      {/* Unified Deadlines Studio Frame (matches /chat box & curve) */}
-      <div className="studio-shell">
-        {/* Integrated Filter Strip */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-glass-border/60 bg-muted/25 p-3.5 sm:px-5">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {[
-              { id: "ALL", label: `All (${counts.all})` },
-              { id: "PENDING", label: `Pending (${counts.pending})` },
-              { id: "IN_PROGRESS", label: `In Progress (${counts.inProgress})` },
-              { id: "COMPLETED", label: `Completed (${counts.completed})` },
-              { id: "OVERDUE", label: `Overdue (${counts.overdue})` },
-            ].map((tab) => (
+      {/* Unified Command Filter Bar */}
+      <div className="studio-shell px-3 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0">
+          {(
+            [
+              { key: "ALL", label: "All", count: counts.all },
+              { key: "PENDING", label: "Pending", count: counts.pending },
+              { key: "IN_PROGRESS", label: "In Progress", count: counts.inProgress },
+              { key: "OVERDUE", label: "Overdue", count: counts.overdue, danger: true },
+              { key: "COMPLETED", label: "Done", count: counts.completed },
+            ] as const
+          ).map((tab) => {
+            const active = statusFilter === tab.key;
+            return (
               <button
-                key={tab.id}
-                onClick={() => setStatusFilter(tab.id)}
+                key={tab.key}
+                type="button"
+                onClick={() => setStatusFilter(tab.key)}
                 className={cn(
-                  "px-3 py-1.5 rounded-lg text-xs font-medium border transition-all cursor-pointer",
-                  statusFilter === tab.id
-                    ? "bg-primary/20 border-primary/50 text-primary"
-                    : "border-transparent text-muted-foreground hover:text-foreground hover:bg-glass-hover",
+                  "px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors",
+                  active
+                    ? "bg-primary/20 text-foreground border border-primary/40"
+                    : "text-muted-foreground hover:text-foreground hover:bg-white/[0.04] border border-transparent",
                 )}
               >
-                {tab.label}
+                <span className={"danger" in tab && tab.danger && tab.count > 0 ? "text-rose-400" : ""}>
+                  {tab.label}
+                </span>
+                <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded bg-white/[0.06] text-muted-foreground">
+                  {tab.count}
+                </span>
               </button>
-            ))}
-          </div>
+            );
+          })}
+        </div>
 
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 sm:w-52">
+            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter by title or subject..."
+              className="h-8 pl-8 text-xs bg-black/25 border-white/10"
+            />
+          </div>
           <Select value={typeFilter} onValueChange={setTypeFilter}>
-            <SelectTrigger className="w-full sm:w-[190px] h-9">
+            <SelectTrigger className="h-8 w-[148px] text-xs bg-black/25 border-white/10">
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
             <SelectContent>
@@ -798,185 +910,514 @@ export default function DeadlinesPage() {
             </SelectContent>
           </Select>
         </div>
+      </div>
 
-        {/* Deadline List Body */}
-        <div className="p-4 sm:p-5">
-          {loading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-24 rounded-xl shimmer" />
-              ))}
+      {/* Full-Width Grouped Deadline Queue */}
+      <div className="space-y-4">
+        {loading ? (
+          <div className="studio-shell p-4 space-y-2.5">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-12 rounded-lg shimmer" />
+            ))}
+          </div>
+        ) : groupedDeadlines.length === 0 ? (
+          <div className="studio-shell p-10 text-center space-y-3">
+            <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center mx-auto">
+              <Target className="h-5 w-5 text-primary" />
             </div>
-          ) : filteredDeadlines.length === 0 ? (
-            <div className="py-12 px-6 text-center space-y-3">
-              <div className="h-12 w-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
-                <Target className="h-6 w-6 text-amber-400" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-lg font-semibold">No deadlines found</h3>
-                <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  {aiEnabled ? (
-                    <>
-                      Use <span className="text-foreground font-medium">WhatsApp Import</span> or{" "}
-                      <span className="text-foreground font-medium">New Deadline</span> in the top bar to track upcoming submissions, lab exams, and quizzes.
-                    </>
-                  ) : (
-                    <>
-                      Click <span className="text-foreground font-medium">New Deadline</span> in the top bar to track upcoming submissions, lab exams, and quizzes.
-                    </>
-                  )}
-                </p>
-              </div>
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold">No matching deadlines</h3>
+              <p className="text-xs text-muted-foreground max-w-sm mx-auto">
+                {deadlines.length === 0
+                  ? "Create your first assignment or extract dates from WhatsApp."
+                  : "Try adjusting your status, category, or search filter."}
+              </p>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {filteredDeadlines.map((d) => {
-                const isOverdue =
-                  d.status !== "COMPLETED" && new Date(d.dueAt) < new Date();
-                return (
-                  <Card
-                    key={d.id}
-                    className={cn(
-                      "p-4 sm:p-5 transition-all hover:border-primary/35",
-                      d.status === "COMPLETED" && "opacity-65",
-                    )}
-                  >
-                    <CardContent className="p-0 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                        <button
-                          onClick={() => cycleStatus(d)}
-                          className="mt-0.5 text-muted-foreground hover:text-primary transition-colors cursor-pointer shrink-0"
-                          title="Click to cycle status"
-                        >
-                          {d.status === "COMPLETED" ? (
-                            <CheckCircle2 className="h-5 w-5 text-emerald-400" />
-                          ) : d.status === "IN_PROGRESS" ? (
-                            <Clock className="h-5 w-5 text-amber-400" />
-                          ) : (
-                            <Circle className="h-5 w-5" />
-                          )}
-                        </button>
+            <Button size="sm" variant="glow" onClick={openNew}>
+              <Plus className="h-3.5 w-3.5" /> Add Deadline
+            </Button>
+          </div>
+        ) : (
+          groupedDeadlines.map((group) => (
+            <section key={group.key} className="studio-shell overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
+                <span className={cn("text-[11px] font-semibold uppercase tracking-[0.12em]", group.tone)}>
+                  {group.label}
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                  {group.items.length}
+                </span>
+              </div>
 
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <h3
-                            className={cn(
-                              "font-semibold text-base text-foreground leading-snug",
-                              d.status === "COMPLETED" && "line-through",
-                            )}
+              <div className="divide-y divide-white/[0.06]">
+                {group.items.map((item) => {
+                  const isOverdue =
+                    item.status !== "COMPLETED" &&
+                    nowMs > 0 &&
+                    new Date(item.dueAt).getTime() < nowMs;
+                  const selected = helperTarget?.id === item.id;
+                  const pInfo = priorityIndicator(item.priority);
+
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => (aiEnabled ? openInspector(item) : openEdit(item))}
+                      className={cn(
+                        "group px-4 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors",
+                        selected
+                          ? "bg-primary/15 border-l-2 border-l-primary"
+                          : "hover:bg-white/[0.03]",
+                        item.status === "COMPLETED" && "opacity-65",
+                      )}
+                    >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              cycleStatus(item);
+                            }}
+                            className="text-muted-foreground hover:text-primary transition-colors cursor-pointer shrink-0"
+                            title="Cycle status: Pending -> In Progress -> Completed"
                           >
-                            {d.title}
-                          </h3>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <Badge variant="outline" className="text-[11px]">
-                              {DEADLINE_TYPES.find((t) => t.value === d.deadlineType)
-                                ?.label || d.deadlineType}
-                            </Badge>
-                            {d.subject && (
-                              <Badge
-                                variant="outline"
-                                className="text-[11px]"
-                                style={{
-                                  borderColor: `${d.subject.color}60`,
-                                  color: d.subject.color,
-                                }}
-                              >
-                                {d.subject.code || d.subject.name}
-                              </Badge>
+                            {item.status === "COMPLETED" ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                            ) : item.status === "IN_PROGRESS" ? (
+                              <Clock className="h-4 w-4 text-amber-400" />
+                            ) : (
+                              <Circle className="h-4 w-4" />
                             )}
-                            {d.questions && (
-                              <Badge variant="secondary" className="text-[10px]">
-                                Questions Saved
-                              </Badge>
-                            )}
-                            {d.aiAnswer && (
-                              <Badge variant="success" className="text-[10px]">
-                                Solution Saved
-                              </Badge>
-                            )}
-                          </div>
-                          {d.description && (
-                            <p className="text-xs text-muted-foreground whitespace-pre-line line-clamp-2">
-                              {d.description}
-                            </p>
-                          )}
-                          <p className="text-xs text-muted-foreground">
-                            Due: {formatDateTime(d.dueAt)}
-                          </p>
-                        </div>
-                      </div>
+                          </button>
 
-                      <div className="flex items-center justify-between lg:justify-end gap-2.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-glass-border/50">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          {isOverdue && (
-                            <Badge variant="destructive" className="gap-1">
-                              <AlertTriangle className="h-3 w-3" /> Overdue
-                            </Badge>
-                          )}
-                          <Badge className={getPriorityColor(d.priority)}>
-                            {d.priority}
-                          </Badge>
                           <span
-                            className={cn(
-                              "text-xs font-medium min-w-[68px] text-left lg:text-right",
-                              d.status === "COMPLETED"
-                                ? "text-emerald-400"
-                                : getDeadlineColor(d.dueAt),
-                            )}
-                          >
-                            {d.status === "COMPLETED"
-                              ? "Done"
-                              : formatRelativeTime(d.dueAt)}
-                          </span>
+                            className={cn("h-2 w-2 rounded-full shrink-0", pInfo.dot)}
+                            title={`Priority: ${pInfo.label}`}
+                          />
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={cn(
+                                  "text-[13px] font-medium truncate",
+                                  item.status === "COMPLETED" && "line-through",
+                                )}
+                              >
+                                {item.title}
+                              </span>
+                              {item.aiAnswer && (
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                                  SOLVED
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 text-[11px] text-muted-foreground mt-0.5 flex-wrap">
+                              <span className="uppercase tracking-wide text-[10px]">
+                                {item.deadlineType.replace("_", " ")}
+                              </span>
+                              {item.subject && (
+                                <>
+                                  <span>·</span>
+                                  <span className="inline-flex items-center gap-1 text-foreground/85">
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full"
+                                      style={{ backgroundColor: item.subject.color }}
+                                    />
+                                    {item.subject.code || item.subject.name}
+                                  </span>
+                                </>
+                              )}
+                              {isOverdue && (
+                                <>
+                                  <span>·</span>
+                                  <span className="inline-flex items-center gap-1 text-rose-400 font-medium">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    Overdue
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div
+                          className="flex items-center gap-2 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="text-right hidden sm:block mr-1">
+                            <p
+                              className={cn(
+                                "text-xs font-mono tabular-nums font-medium",
+                                getDeadlineColor(item.dueAt),
+                              )}
+                            >
+                              {formatRelativeTime(item.dueAt)}
+                            </p>
+                            <p className="text-[10px] font-mono tabular-nums text-muted-foreground">
+                              {formatDateTime(item.dueAt)}
+                            </p>
+                          </div>
+
                           {aiEnabled && (
                             <Button
-                              variant="outline"
                               size="sm"
-                              className="h-8 text-xs text-accent border-primary/40 hover:bg-primary/15"
-                              onClick={() => openSolver(d)}
+                              variant={item.aiAnswer ? "outline" : "default"}
+                              className="h-7 px-2.5 text-[11px]"
+                              onClick={() => openInspector(item)}
                             >
-                              <Sparkles className="h-3.5 w-3.5 text-primary" /> AI Solve
+                              <Sparkles className="h-3 w-3" />
+                              {item.aiAnswer ? "Solution" : "Solve"}
                             </Button>
                           )}
+
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8"
-                            onClick={() => openEdit(d)}
+                            className="h-7 w-7 opacity-60 group-hover:opacity-100"
+                            onClick={() => openEdit(item)}
+                            title="Edit deadline"
                           >
                             <Edit2 className="h-3.5 w-3.5" />
                           </Button>
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 text-destructive hover:text-destructive"
-                            onClick={() => handleDelete(d.id)}
+                            className="h-7 w-7 opacity-60 group-hover:opacity-100 text-muted-foreground hover:text-rose-400"
+                            onClick={() => handleDelete(item.id)}
+                            title="Delete deadline"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         </div>
                       </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                  );
+                })}
+              </div>
+            </section>
+          ))
+        )}
       </div>
 
-      {/* Create/Edit Deadline Dialog */}
+      {/* AI Assignment & Project Answer Solver Popup Modal */}
+      <Dialog
+        open={Boolean(helperTarget)}
+        onOpenChange={(open) => {
+          if (!open) setHelperTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+          {helperTarget && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <Sparkles className="h-5 w-5 text-primary" />
+                  AI Assignment &amp; Project Solver
+                </DialogTitle>
+                <DialogDescription className="tabular-nums">
+                  {helperTarget.title}
+                  {helperTarget.subject ? ` · ${helperTarget.subject.name}` : ""}
+                  {` · Due ${formatDateTime(helperTarget.dueAt)} (${formatRelativeTime(helperTarget.dueAt)})`}
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4">
+                {helperTarget.description && (
+                  <div className="rounded-xl border border-white/[0.07] bg-black/20 p-3 text-xs text-muted-foreground whitespace-pre-wrap">
+                    {helperTarget.description}
+                  </div>
+                )}
+
+                {!aiEnabled ? (
+                  <div className="rounded-xl border border-white/[0.07] bg-black/20 p-4 text-center space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      Enable AI Engine in Settings to auto-solve questions grounded in your notes and export submission PDFs.
+                    </p>
+                    <Button size="sm" variant="outline" onClick={() => openEdit(helperTarget)}>
+                      <Edit2 className="h-3.5 w-3.5" /> Edit Details
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mode Switcher + AI Toggles */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(
+                          [
+                            { id: "answer", label: "Assignment Answer" },
+                            { id: "project_report", label: "Project / Lab Report" },
+                            { id: "viva_prep", label: "Exam / Viva Q&A" },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setHelperMode(m.id)}
+                            disabled={helperLoading}
+                            className={cn(
+                              "px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors",
+                              helperMode === m.id
+                                ? "bg-primary text-white border-primary"
+                                : "border-white/10 bg-white/[0.02] text-muted-foreground hover:text-foreground",
+                            )}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setIncludeProfileHeader(!includeProfileHeader)}
+                          disabled={helperLoading}
+                          className={cn(
+                            "px-2.5 py-1 rounded-lg text-[11px] font-medium border inline-flex items-center gap-1.5 cursor-pointer transition-colors",
+                            includeProfileHeader
+                              ? "bg-primary/20 border-primary/50 text-primary"
+                              : "border-white/10 text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <UserCheck className="h-3 w-3" />
+                          Profile Header {includeProfileHeader ? "On" : "Off"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUseWebSearch(!useWebSearch)}
+                          disabled={helperLoading}
+                          className={cn(
+                            "px-2.5 py-1 rounded-lg text-[11px] font-medium border inline-flex items-center gap-1.5 cursor-pointer transition-colors",
+                            useWebSearch
+                              ? "bg-primary/20 border-primary/50 text-primary"
+                              : "border-white/10 text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <Globe className="h-3 w-3" />
+                          Web Search {useWebSearch ? "On" : "Off"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHelperThink(!helperThink)}
+                          disabled={helperLoading}
+                          className={cn(
+                            "px-2.5 py-1 rounded-lg text-[11px] font-medium border inline-flex items-center gap-1.5 cursor-pointer transition-colors",
+                            helperThink
+                              ? "bg-primary/20 border-primary/50 text-primary"
+                              : "border-white/10 text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <Brain className="h-3 w-3" />
+                          Think {helperThink ? "On" : "Off"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Prompt Box (resizable textarea) */}
+                    <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <Label className="text-xs font-medium">
+                          Questions / Problem Statement
+                        </Label>
+                        <div className="flex items-center gap-1.5">
+                          {solverFile && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-accent max-w-[160px]">
+                              <span className="truncate">{solverFile.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setSolverFile(null)}
+                                className="hover:text-foreground cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            onClick={() => assignFileRef.current?.click()}
+                            disabled={helperLoading}
+                          >
+                            <Upload className="h-3 w-3" />
+                            {solverFile ? "Replace File" : "Upload Sheet"}
+                          </Button>
+                          <input
+                            ref={assignFileRef}
+                            type="file"
+                            accept=".pdf,.docx,.pptx,.txt,.md"
+                            className="hidden"
+                            onChange={(e) => setSolverFile(e.target.files?.[0] || null)}
+                          />
+                        </div>
+                      </div>
+
+                      <Textarea
+                        rows={5}
+                        placeholder="Paste assignment questions, numericals, or rubric... (drag bottom-right corner to resize)"
+                        value={solverQuestions}
+                        onChange={(e) => setSolverQuestions(e.target.value)}
+                        disabled={helperLoading}
+                        className="text-xs min-h-[110px] resize-y"
+                      />
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-muted-foreground">
+                          Grounded in subject notes{useWebSearch ? " & web search" : ""}.
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {helperLoading && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              className="h-8 text-xs"
+                              onClick={stopSolver}
+                            >
+                              <Square className="h-3 w-3" /> Stop
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="glow"
+                            className="h-8 text-xs"
+                            onClick={() => generateAnswer()}
+                            disabled={helperLoading}
+                          >
+                            {helperLoading ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Solving ({aiElapsed}s)
+                              </>
+                            ) : helperAnswer ? (
+                              <>
+                                <Sparkles className="h-3.5 w-3.5" /> Regenerate
+                              </>
+                            ) : (
+                              <>
+                                <Sparkles className="h-3.5 w-3.5" /> Generate Solution
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Generated Solution Output */}
+                    {(helperLoading || helperAnswer) && (
+                      <div className="rounded-xl border border-white/[0.08] bg-black/25 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-accent">
+                            Solution Output
+                          </span>
+                          {helperAnswer && !helperLoading && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={() => {
+                                  const ok = exportElementAsPdf({
+                                    title: helperTarget.title || "Assignment Solution",
+                                    subtitle:
+                                      helperMode === "project_report"
+                                        ? "Academic Project / Lab Report"
+                                        : helperMode === "viva_prep"
+                                          ? "Exam & Viva Preparation Q&A"
+                                          : "Assignment Submission",
+                                    subjectName: helperTarget.subject?.name || null,
+                                    categoryLabel: helperTarget.deadlineType.replace("_", " "),
+                                    dueDateLabel: formatDateTime(helperTarget.dueAt),
+                                    contentElement: solverAnswerRef.current,
+                                    student: studentMeta,
+                                    includeStudentHeader: includeProfileHeader,
+                                  });
+                                  if (!ok) toast.error("Could not prepare PDF print view");
+                                }}
+                              >
+                                <FileDown className="h-3 w-3 text-primary" />
+                                PDF
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={copyAnswer}
+                              >
+                                {copied ? (
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                {copied ? "Copied" : "Copy"}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+
+                        <AiDebugPanel
+                          active={helperDebugMode}
+                          loading={helperLoading && !helperAnswer}
+                          elapsedSeconds={aiElapsed}
+                          thinkingText={helperThinking}
+                          promptText={helperPromptText}
+                          model={helperModel}
+                        />
+
+                        {helperLoading && !helperAnswer ? (
+                          <div className="flex flex-col items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+                            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                            <span>
+                              {helperThinking.length > 0
+                                ? `Reasoning (${helperThinking.length} chars) · ${aiElapsed}s`
+                                : `Waiting for model tokens · ${aiElapsed}s`}
+                            </span>
+                          </div>
+                        ) : (
+                          <div ref={solverAnswerRef} className="max-h-[420px] overflow-y-auto pr-1">
+                            <MarkdownRenderer content={helperAnswer} />
+                          </div>
+                        )}
+
+                        {(helperNotes.length > 0 || helperSources.length > 0) &&
+                          !helperLoading && (
+                            <div className="pt-2.5 border-t border-white/[0.06] flex flex-wrap gap-1.5">
+                              {helperNotes.map((n, i) => (
+                                <Badge key={i} variant="outline" className="text-[10px]">
+                                  Note: {n.title}
+                                </Badge>
+                              ))}
+                              {helperSources.map((s, i) => (
+                                <a
+                                  key={i}
+                                  href={s.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-white/10 px-2 py-0.5 text-[10px] text-accent hover:border-primary"
+                                >
+                                  <Globe className="h-2.5 w-2.5" />
+                                  {s.title.slice(0, 38)}
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Create / Edit Deadline Modal */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editing ? "Edit Deadline" : "Add New Deadline"}
+              {editing ? "Edit Deadline" : "Create New Deadline"}
             </DialogTitle>
-            <DialogDescription>
-              Track assignments, lab exams, tests, mid-sems, or group projects.
-            </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSave} className="space-y-4">
@@ -984,14 +1425,14 @@ export default function DeadlinesPage() {
               <Label htmlFor="dl-title">Title</Label>
               <Input
                 id="dl-title"
-                placeholder="e.g., C Programming Assignment 2"
+                placeholder="e.g., DBMS Assignment 2"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 required
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label>Category</Label>
                 <Select
@@ -1014,6 +1455,45 @@ export default function DeadlinesPage() {
               </div>
 
               <div className="space-y-2">
+                <Label>Subject (Optional)</Label>
+                <Select value={subjectId} onValueChange={setSubjectId}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="None" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">General / None</SelectItem>
+                    {subjects.map((s) => (
+                      <SelectItem key={s.id} value={s.id}>
+                        {s.code ? `${s.code} — ${s.name}` : s.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="dl-date">Due Date (DD-MM-YYYY)</Label>
+                <DateInputDDMMYYYY
+                  id="dl-date"
+                  value={dueDate}
+                  onChange={setDueDate}
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="dl-time">Due Time</Label>
+                <TimePickerInput
+                  id="dl-time"
+                  value={dueTime}
+                  onChange={setDueTime}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
                 <Label>Priority</Label>
                 <Select
                   value={priority}
@@ -1029,48 +1509,6 @@ export default function DeadlinesPage() {
                     <SelectItem value="MEDIUM">Medium</SelectItem>
                     <SelectItem value="HIGH">High</SelectItem>
                     <SelectItem value="URGENT">Urgent</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="dl-date">Due Date</Label>
-                <Input
-                  id="dl-date"
-                  type="date"
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="dl-time">Due Time</Label>
-                <Input
-                  id="dl-time"
-                  type="time"
-                  value={dueTime}
-                  onChange={(e) => setDueTime(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Subject (Optional)</Label>
-                <Select value={subjectId} onValueChange={setSubjectId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="None" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="NONE">No Subject</SelectItem>
-                    {subjects.map((s) => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.code ? `${s.code} — ${s.name}` : s.name}
-                      </SelectItem>
-                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -1111,7 +1549,7 @@ export default function DeadlinesPage() {
               <Textarea
                 id="dl-questions"
                 rows={3}
-                placeholder="Paste assignment questions here (or upload the question PDF directly inside AI Solve)"
+                placeholder="Paste assignment questions here..."
                 value={questions}
                 onChange={(e) => setQuestions(e.target.value)}
               />
@@ -1137,7 +1575,7 @@ export default function DeadlinesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* WhatsApp Chat Extractor Modal (closing leaves active background task alive) */}
+      {/* WhatsApp Chat Extractor Modal */}
       <Dialog open={waOpen} onOpenChange={setWaOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
@@ -1178,28 +1616,55 @@ export default function DeadlinesPage() {
                     </button>
                   </span>
                 )}
+                <input
+                  ref={waFileRef}
+                  type="file"
+                  accept=".txt,text/plain"
+                  className="hidden"
+                  onChange={(e) => setWaFile(e.target.files?.[0] || null)}
+                />
               </div>
-              <input
-                ref={waFileRef}
-                type="file"
-                accept=".txt,text/plain"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0] || null;
-                  setWaFile(f);
-                }}
-              />
-              <span className="text-[11px] text-muted-foreground">
-                Media & deleted messages auto-filtered
-              </span>
+
+              <div className="flex items-center gap-2">
+                {waParsing && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={stopWhatsAppParse}
+                  >
+                    <Square className="h-3.5 w-3.5" /> Stop
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="glow"
+                  onClick={parseWhatsApp}
+                  disabled={waParsing || (!waFile && !waText.trim())}
+                >
+                  {waParsing ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Analyzing ({aiElapsed}s)
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" /> Extract Deadlines &amp; Events
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
 
             {!waFile && (
-              <div className="space-y-2">
-                <Label>Or paste WhatsApp messages directly</Label>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">
+                  Or paste WhatsApp messages directly
+                </Label>
                 <Textarea
                   rows={5}
-                  placeholder="Paste exported group chat messages here..."
+                  placeholder="[10/03/26, 4:15 PM] CR: DBMS Assignment 2 submit by Friday..."
                   value={waText}
                   onChange={(e) => setWaText(e.target.value)}
                   disabled={waParsing}
@@ -1207,181 +1672,90 @@ export default function DeadlinesPage() {
               </div>
             )}
 
-            <div className="flex items-center gap-2.5">
-              <Button
-                type="button"
-                variant="glow"
-                onClick={parseWhatsApp}
-                disabled={waParsing}
-              >
-                {waParsing ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" /> Analyzing Chat (
-                    {aiElapsed}s)
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4" /> Extract Academic Items
-                  </>
-                )}
-              </Button>
-              {waParsing && (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  onClick={stopWhatsAppParse}
-                >
-                  <Square className="h-3.5 w-3.5" /> Stop
-                </Button>
-              )}
-            </div>
-
             {(waDeadlines.length > 0 ||
               waEvents.length > 0 ||
               waMaterials.length > 0) && (
-              <div className="space-y-4 pt-4 border-t border-glass-border">
+              <div className="space-y-4 pt-2 border-t border-glass-border">
                 {waDeadlines.length > 0 && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-sm font-semibold text-foreground">
-                        Deadlines Found ({waDeadlines.filter((d) => d.selected).length}/{waDeadlines.length})
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const allSelected = waDeadlines.every((d) => d.selected);
-                          setWaDeadlines((prev) =>
-                            prev.map((d) => ({ ...d, selected: !allSelected })),
-                          );
-                        }}
-                        className="text-xs text-primary hover:underline cursor-pointer"
-                      >
-                        {waDeadlines.every((d) => d.selected)
-                          ? "Deselect all"
-                          : "Select all"}
-                      </button>
-                    </div>
-                    {waDeadlines.map((d, i) => (
-                      <div
-                        key={i}
-                        className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 rounded-xl border border-glass-border bg-muted/35 p-3.5"
-                      >
-                        <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
-                          <input
-                            type="checkbox"
+                  <div className="space-y-2">
+                    <h4 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                      <Target className="h-4 w-4 text-fuchsia-400" />
+                      Extracted Deadlines ({waDeadlines.length})
+                    </h4>
+                    <div className="space-y-2">
+                      {waDeadlines.map((d, i) => (
+                        <div
+                          key={i}
+                          className="flex items-start gap-2.5 rounded-xl border border-glass-border/70 bg-muted/30 p-3 text-xs"
+                        >
+                          <StudioCheckbox
                             checked={Boolean(d.selected)}
-                            onChange={(e) =>
+                            onCheckedChange={(checked) =>
                               setWaDeadlines((prev) =>
-                                prev.map((item, idx) =>
-                                  idx === i
-                                    ? { ...item, selected: e.target.checked }
-                                    : item,
+                                prev.map((row, idx) =>
+                                  idx === i ? { ...row, selected: checked } : row,
                                 ),
                               )
                             }
-                            className="mt-1 accent-primary shrink-0"
+                            className="mt-0.5"
                           />
-                          <div className="text-xs space-y-1 min-w-0">
-                            <p className="font-semibold text-sm text-foreground">
-                              {d.title}
-                            </p>
+                          <div className="flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-foreground">
+                                {d.title}
+                              </span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {d.deadlineType || "ASSIGNMENT"}
+                              </Badge>
+                            </div>
                             <p className="text-muted-foreground">
-                              {d.deadlineType} • Due {formatDateTime(d.dueAt)} •{" "}
-                              {d.priority}
+                              Due: {formatDateTime(d.dueAt)}
                             </p>
-                            {d.writeupHint && (
-                              <p className="text-accent">
-                                What to write: {d.writeupHint}
-                              </p>
+                            {d.description && (
+                              <p className="text-muted-foreground">{d.description}</p>
                             )}
                           </div>
-                        </label>
-                        {subjects.length > 0 && (
-                          <div className="sm:w-44 shrink-0">
-                            <Select
-                              value={d.subjectId || "NONE"}
-                              onValueChange={(v) =>
-                                setWaDeadlines((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === i
-                                      ? { ...item, subjectId: v === "NONE" ? null : v }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            >
-                              <SelectTrigger className="h-8 text-xs">
-                                <SelectValue placeholder="Subject" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="NONE">No Subject</SelectItem>
-                                {subjects.map((s) => (
-                                  <SelectItem key={s.id} value={s.id}>
-                                    {s.code || s.name}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 
                 {waEvents.length > 0 && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-                        <CalendarPlus className="h-4 w-4 text-primary" />
-                        Calendar Events Found ({waEvents.filter((e) => e.selected).length}/{waEvents.length})
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const allSelected = waEvents.every((e) => e.selected);
-                          setWaEvents((prev) =>
-                            prev.map((e) => ({ ...e, selected: !allSelected })),
-                          );
-                        }}
-                        className="text-xs text-primary hover:underline cursor-pointer"
-                      >
-                        {waEvents.every((e) => e.selected)
-                          ? "Deselect all"
-                          : "Select all"}
-                      </button>
-                    </div>
-                    {waEvents.map((ev, i) => (
-                      <label
-                        key={i}
-                        className="flex items-start gap-2.5 rounded-xl border border-glass-border bg-muted/35 p-3.5 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(ev.selected)}
-                          onChange={(e) =>
-                            setWaEvents((prev) =>
-                              prev.map((item, idx) =>
-                                idx === i
-                                  ? { ...item, selected: e.target.checked }
-                                  : item,
-                              ),
-                            )
-                          }
-                          className="mt-1 accent-primary shrink-0"
-                        />
-                        <div className="text-xs space-y-0.5 min-w-0">
-                          <p className="font-semibold text-sm text-foreground">
-                            {ev.title}
-                          </p>
-                          <p className="text-muted-foreground">
-                            {ev.eventType} • {formatDateTime(ev.startAt)}
-                            {ev.location ? ` @ ${ev.location}` : ""}
-                          </p>
+                  <div className="space-y-2">
+                    <h4 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                      <CalendarPlus className="h-4 w-4 text-emerald-400" />
+                      Extracted Events ({waEvents.length})
+                    </h4>
+                    <div className="space-y-2">
+                      {waEvents.map((ev, i) => (
+                        <div
+                          key={i}
+                          className="flex items-start gap-2.5 rounded-xl border border-glass-border/70 bg-muted/30 p-3 text-xs"
+                        >
+                          <StudioCheckbox
+                            checked={Boolean(ev.selected)}
+                            onCheckedChange={(checked) =>
+                              setWaEvents((prev) =>
+                                prev.map((row, idx) =>
+                                  idx === i ? { ...row, selected: checked } : row,
+                                ),
+                              )
+                            }
+                            className="mt-0.5"
+                          />
+                          <div className="flex-1 space-y-0.5">
+                            <span className="font-semibold text-foreground">
+                              {ev.title}
+                            </span>
+                            <p className="text-muted-foreground">
+                              {formatDateTime(ev.startAt)}
+                              {ev.location ? ` • ${ev.location}` : ""}
+                            </p>
+                          </div>
                         </div>
-                      </label>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -1426,257 +1800,6 @@ export default function DeadlinesPage() {
                       : "Import Selected Deadlines & Events"}
                   </Button>
                 </DialogFooter>
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* AI Assignment & Project Answer Solver Modal (closing leaves active solver running in Background AI Dock) */}
-      <Dialog
-        open={Boolean(helperTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setHelperTarget(null);
-          }
-        }}
-      >
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-primary" />
-              AI Assignment & Project Answer Solver
-            </DialogTitle>
-            <DialogDescription>
-              {helperTarget?.title}
-              {helperTarget?.subject ? ` • ${helperTarget.subject.name}` : ""}
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4">
-            {/* Mode Selector + AI Toggles */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {(
-                  [
-                    { id: "answer", label: "Assignment Answer" },
-                    { id: "project_report", label: "Project / Lab Report" },
-                    { id: "viva_prep", label: "Exam / Viva Q&A" },
-                  ] as const
-                ).map((m) => (
-                  <Button
-                    key={m.id}
-                    size="sm"
-                    variant={helperMode === m.id ? "default" : "outline"}
-                    onClick={() => setHelperMode(m.id)}
-                    disabled={helperLoading}
-                  >
-                    {m.label}
-                  </Button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setUseWebSearch(!useWebSearch)}
-                  disabled={helperLoading}
-                  className={cn(
-                    "px-3 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer transition-colors",
-                    useWebSearch
-                      ? "bg-primary/20 border-primary text-primary"
-                      : "border-glass-border text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Globe className="h-3.5 w-3.5" />
-                  Web Search {useWebSearch ? "On" : "Off"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHelperThink(!helperThink)}
-                  disabled={helperLoading}
-                  className={cn(
-                    "px-3 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer transition-colors",
-                    helperThink
-                      ? "bg-primary/20 border-primary text-primary"
-                      : "border-glass-border text-muted-foreground hover:text-foreground",
-                  )}
-                  title="Toggle reasoning before final solution"
-                >
-                  <Brain className="h-3.5 w-3.5" />
-                  Think {helperThink ? "On" : "Off"}
-                </button>
-              </div>
-            </div>
-
-            {/* Prompt / Question Input Card */}
-            <div className="space-y-3 rounded-xl border border-glass-border bg-muted/25 p-4">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <Label className="text-xs font-medium">
-                  Assignment Questions / Problem Statement
-                </Label>
-                <div className="flex items-center gap-2">
-                  {solverFile && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-accent max-w-[180px]">
-                      <span className="truncate">{solverFile.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => setSolverFile(null)}
-                        className="hover:text-foreground cursor-pointer"
-                        aria-label="Remove uploaded file"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-xs"
-                    onClick={() => assignFileRef.current?.click()}
-                    disabled={helperLoading}
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    {solverFile ? "Replace Sheet" : "Upload Question Sheet"}
-                  </Button>
-                  <input
-                    ref={assignFileRef}
-                    type="file"
-                    accept=".pdf,.docx,.pptx,.txt,.md"
-                    className="hidden"
-                    onChange={(e) =>
-                      setSolverFile(e.target.files?.[0] || null)
-                    }
-                  />
-                </div>
-              </div>
-
-              <Textarea
-                rows={4}
-                placeholder="Paste your exact assignment questions, numericals, or group project rubric here..."
-                value={solverQuestions}
-                onChange={(e) => setSolverQuestions(e.target.value)}
-                disabled={helperLoading}
-              />
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-muted-foreground">
-                  Grounded in your uploaded subject notes
-                  {useWebSearch ? " & verified web search" : ""}.
-                </span>
-                <div className="flex items-center gap-2 justify-end">
-                  {helperLoading && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="destructive"
-                      onClick={stopSolver}
-                    >
-                      <Square className="h-3.5 w-3.5" /> Stop
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="glow"
-                    onClick={() => generateAnswer()}
-                    disabled={helperLoading}
-                  >
-                    {helperLoading ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Generating ({aiElapsed}s)
-                      </>
-                    ) : helperAnswer ? (
-                      <>
-                        <Sparkles className="h-3.5 w-3.5" /> Regenerate Solution
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="h-3.5 w-3.5" /> Generate Detailed
-                        Solution
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            {(helperLoading || helperAnswer) && (
-              <div className="rounded-xl border border-glass-border bg-muted/35 p-4 sm:p-5 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-accent">
-                    Generated Solution
-                  </span>
-                  {helperAnswer && !helperLoading && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 text-xs"
-                      onClick={copyAnswer}
-                    >
-                      {copied ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      {copied ? "Copied" : "Copy Markdown"}
-                    </Button>
-                  )}
-                </div>
-
-                <AiDebugPanel
-                  active={helperDebugMode}
-                  loading={helperLoading && !helperAnswer}
-                  elapsedSeconds={aiElapsed}
-                  thinkingText={helperThinking}
-                  promptText={helperPromptText}
-                  model={helperModel}
-                />
-
-                {helperLoading && !helperAnswer ? (
-                  <div className="flex flex-col items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
-                    <span>
-                      {helperThinking.length > 0
-                        ? `Model reasoning in progress (${helperThinking.length} chars) — waiting for final answer... (${aiElapsed}s)`
-                        : `Waiting for model response... (${aiElapsed}s)`}
-                    </span>
-                    <span className="text-xs opacity-70">
-                      {helperThinking.length > 0
-                        ? "Thinking tokens are streaming actively from your model"
-                        : "Prefilling prompt and loading model weights; tokens stream live as soon as generation starts"}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="max-h-[400px] overflow-y-auto pr-1">
-                    <MarkdownRenderer content={helperAnswer} />
-                  </div>
-                )}
-
-                {(helperNotes.length > 0 || helperSources.length > 0) &&
-                  !helperLoading && (
-                    <div className="pt-3 border-t border-glass-border/50 flex flex-wrap gap-1.5">
-                      {helperNotes.map((n, i) => (
-                        <Badge key={i} variant="outline" className="text-[10px]">
-                          Note: {n.title}
-                        </Badge>
-                      ))}
-                      {helperSources.map((s, i) => (
-                        <a
-                          key={i}
-                          href={s.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-glass-border px-2 py-0.5 text-[10px] text-accent hover:border-primary"
-                        >
-                          <Globe className="h-2.5 w-2.5" />
-                          {s.title.slice(0, 42)}
-                        </a>
-                      ))}
-                    </div>
-                  )}
               </div>
             )}
           </div>

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { callAiChat, extractJsonFromAi } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { ensureActiveTerm } from "@/lib/terms";
 
 export async function POST(request: NextRequest) {
   const user = await getApiUser();
@@ -16,14 +17,16 @@ export async function POST(request: NextRequest) {
       ? (body.noteIds as string[])
       : undefined;
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const [subjects, notes] = await Promise.all([
       prisma.subject.findMany({
-        where: { userId: user.id },
+        where: { userId: user.id, termId: activeTerm.id },
         select: { id: true, name: true, code: true },
       }),
       prisma.note.findMany({
         where: {
           userId: user.id,
+          termId: activeTerm.id,
           ...(noteIds && noteIds.length > 0
             ? { id: { in: noteIds } }
             : { subjectId: null }),

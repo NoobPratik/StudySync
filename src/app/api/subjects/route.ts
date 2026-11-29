@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const createSubjectSchema = z.object({
   name: z.string().min(1, "Subject name is required").max(120),
@@ -16,8 +17,9 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const subjects = await prisma.subject.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, termId: activeTerm.id },
     include: {
       modules: {
         orderBy: { order: "asc" },
@@ -54,12 +56,14 @@ export async function POST(request: NextRequest) {
     }
 
     const d = parsed.data;
+    const activeTerm = await ensureActiveTerm(user.id);
     const subject = await prisma.subject.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         name: d.name.trim(),
         code: d.code?.trim() || null,
-        semester: d.semester?.trim() || null,
+        semester: d.semester?.trim() || activeTerm.semester || null,
         color: d.color,
       },
       include: {

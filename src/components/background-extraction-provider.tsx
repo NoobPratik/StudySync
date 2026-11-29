@@ -32,10 +32,14 @@ import { readSseStream } from "@/lib/sse-client";
 import { cn } from "@/lib/utils";
 
 export interface ExtractionJobRequest {
-  noteId: string;
+  noteId?: string;
+  noteIds?: string[];
   noteTitle: string;
   subjectId: string;
   subjectName: string;
+  targetModuleId?: string | null;
+  targetModuleName?: string | null;
+  consolidate?: boolean;
   replaceExisting?: boolean;
 }
 
@@ -155,8 +159,10 @@ export function BackgroundExtractionProvider({
   const [debugMode, setDebugMode] = useState(false);
   const [streamExpanded, setStreamExpanded] = useState(false);
   const [streamTab, setStreamTab] = useState<"thinking" | "output" | "prompt">(
-    "thinking",
+    "output",
   );
+  const userPickedTabRef = useRef(false);
+  const hasChunkOutputRef = useRef(false);
   const [logsOpen, setLogsOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -218,13 +224,24 @@ export function BackgroundExtractionProvider({
         debugLogId: null,
       }));
 
+      const ids =
+        req.noteIds && req.noteIds.length > 0
+          ? req.noteIds
+          : req.noteId
+            ? [req.noteId]
+            : [];
+
       const res = await fetch("/api/ai/notes/extract-topics", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal,
         body: JSON.stringify({
-          noteId: req.noteId,
+          noteId: ids[0],
+          noteIds: ids,
           subjectId: req.subjectId,
+          targetModuleId: req.targetModuleId || null,
+          targetModuleName: req.targetModuleName || null,
+          consolidate: req.consolidate !== false,
           replaceExisting: Boolean(req.replaceExisting),
           stream: true,
         }),
@@ -265,17 +282,27 @@ export function BackgroundExtractionProvider({
           );
         },
         onThinking: (txt) => {
+          if (!userPickedTabRef.current && !hasChunkOutputRef.current) {
+            setStreamTab("thinking");
+          }
           setJob((prev) =>
             prev ? { ...prev, liveThinking: prev.liveThinking + txt } : prev,
           );
         },
         onToken: (tok) => {
+          hasChunkOutputRef.current = true;
+          if (!userPickedTabRef.current) {
+            setStreamTab("output");
+          }
           setJob((prev) =>
             prev ? { ...prev, liveOutput: prev.liveOutput + tok } : prev,
           );
         },
         onEvent: (eventName, data) => {
           if (eventName === "stage") {
+            if (!data.skipped) {
+              hasChunkOutputRef.current = false;
+            }
             const idx = Number(data.chunkIndex ?? 0);
             const total = Number(data.totalChunks ?? 1);
             setJob((prev) =>
@@ -295,7 +322,9 @@ export function BackgroundExtractionProvider({
                     ...(data.skipped
                       ? {}
                       : {
-                          liveOutput: "",
+                          liveOutput: prev.liveOutput
+                            ? `${prev.liveOutput}\n\n─── ${String(data.label || "")} ───\n`
+                            : "",
                           liveThinking: prev.liveThinking
                             ? `${prev.liveThinking}\n\n─── ${String(data.label || "")} ───\n`
                             : "",
@@ -340,6 +369,8 @@ export function BackgroundExtractionProvider({
 
       const controller = new AbortController();
       abortRef.current = controller;
+      userPickedTabRef.current = false;
+      setStreamTab("output");
 
       let totalAdded = 0;
       let lastDebugLogId: string | null = null;
@@ -718,15 +749,24 @@ export function BackgroundExtractionProvider({
                     <div className="flex items-center gap-1.5">
                       {(
                         [
-                          { id: "thinking", label: "Thinking" },
-                          { id: "output", label: "Raw Output" },
+                          {
+                            id: "output",
+                            label: `Raw Output${job.liveOutput.length > 0 ? ` (${job.liveOutput.length})` : ""}`,
+                          },
+                          {
+                            id: "thinking",
+                            label: `Thinking${job.liveThinking.length > 0 ? ` (${job.liveThinking.length})` : ""}`,
+                          },
                           { id: "prompt", label: "Prompt" },
                         ] as const
                       ).map((t) => (
                         <button
                           key={t.id}
                           type="button"
-                          onClick={() => setStreamTab(t.id)}
+                          onClick={() => {
+                            userPickedTabRef.current = true;
+                            setStreamTab(t.id);
+                          }}
                           className={cn(
                             "px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer",
                             streamTab === t.id
@@ -746,9 +786,11 @@ export function BackgroundExtractionProvider({
 
                     <pre className="h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-glass-border/50 bg-black/50 p-2.5 text-[11px] font-mono text-foreground/90 leading-relaxed">
                       {streamTab === "thinking"
-                        ? job.liveThinking || "(Waiting for thinking tokens...)"
+                        ? job.liveThinking ||
+                          "No thinking tokens emitted (fast /no_think mode active — check Raw Output tab for live JSON tokens)."
                         : streamTab === "output"
-                          ? job.liveOutput || "(Waiting for JSON tokens...)"
+                          ? job.liveOutput ||
+                            `Waiting for model prefill & first output token... (${elapsed}s)`
                           : job.livePrompt || "(Waiting for chunk prompt...)"}
                     </pre>
                   </div>

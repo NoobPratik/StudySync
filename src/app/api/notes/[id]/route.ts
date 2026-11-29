@@ -77,9 +77,14 @@ export async function DELETE(
     return NextResponse.json({ error: "Note not found" }, { status: 404 });
   }
 
-  const fullPath = path.resolve(UPLOAD_ROOT, existing.filePath);
-  if (fullPath.startsWith(UPLOAD_ROOT)) {
-    await fs.unlink(fullPath).catch(() => {});
+  const remainingRefs = await prisma.note.count({
+    where: { filePath: existing.filePath, id: { not: id } },
+  });
+  if (remainingRefs === 0) {
+    const fullPath = path.resolve(UPLOAD_ROOT, existing.filePath);
+    if (fullPath.startsWith(UPLOAD_ROOT)) {
+      await fs.unlink(fullPath).catch(() => {});
+    }
   }
 
   await prisma.note.delete({ where: { id } });

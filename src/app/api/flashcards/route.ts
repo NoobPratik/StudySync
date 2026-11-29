@@ -10,6 +10,7 @@ import {
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { ensureActiveTerm } from "@/lib/terms";
 
 export async function GET() {
   const user = await getApiUser();
@@ -17,8 +18,9 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const decks = await prisma.flashcardDeck.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, termId: activeTerm.id },
     include: {
       subject: { select: { id: true, name: true, code: true, color: true } },
       cards: { orderBy: { nextReviewAt: "asc" } },
@@ -238,9 +240,11 @@ export async function POST(request: NextRequest) {
           : scopedModules.map((m) => m.name).join(", ")
         ).slice(0, 120);
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const deck = await prisma.flashcardDeck.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         subjectId: subject.id,
         title:
           title?.trim() ||

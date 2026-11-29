@@ -34,9 +34,11 @@ import {
   Layers,
   ChevronRight,
   Square,
+  FileDown,
 } from "lucide-react";
 import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
 import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
+import { exportElementAsPdf, type PdfStudentMeta } from "@/lib/export-pdf";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -169,6 +171,7 @@ function ChatWorkspace() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const autoTriggeredRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const [studentMeta, setStudentMeta] = useState<PdfStudentMeta | null>(null);
 
   const stopGeneration = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -180,14 +183,34 @@ function ChatWorkspace() {
     const isStudyLaunch =
       searchParams.get("study") === "1" || searchParams.get("auto") === "1";
 
-    Promise.all([fetch("/api/ai/chat"), fetch("/api/subjects")])
-      .then(async ([cRes, sRes]) => {
+    Promise.all([
+      fetch("/api/ai/chat"),
+      fetch("/api/subjects"),
+      fetch("/api/profile"),
+    ])
+      .then(async ([cRes, sRes, pRes]) => {
         if (!active) return;
         let loadedSubjects: SubjectItem[] = [];
         if (sRes.ok) {
           const sJson = await sRes.json();
           loadedSubjects = sJson.subjects || [];
           setSubjects(loadedSubjects);
+        }
+        if (pRes.ok) {
+          const pJson = await pRes.json();
+          if (pJson?.user) {
+            setStudentMeta({
+              name: pJson.user.name,
+              institution: pJson.profile?.institution || null,
+              program: pJson.profile?.program || null,
+              branch: pJson.profile?.branch || null,
+              year: pJson.profile?.year || null,
+              semester: pJson.profile?.semester || null,
+              section: pJson.profile?.section || null,
+              rollNo: pJson.profile?.rollNo || null,
+              usn: pJson.profile?.usn || null,
+            });
+          }
         }
         if (cRes.ok) {
           const cJson = await cRes.json();
@@ -1278,7 +1301,9 @@ function ChatWorkspace() {
                                   )}
                                 </div>
                               )}
-                              <MarkdownRenderer content={m.content} />
+                              <div data-chat-md={m.id}>
+                                <MarkdownRenderer content={m.content} />
+                              </div>
                             </>
                           )}
                         </div>
@@ -1383,6 +1408,34 @@ function ChatWorkspace() {
                               )}
                             </>
                           )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2.5 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                              const el = document.querySelector<HTMLElement>(
+                                `[data-chat-md="${CSS.escape(m.id)}"]`,
+                              );
+                              const ok = exportElementAsPdf({
+                                title:
+                                  meta.topicName ||
+                                  selectedTopic?.name ||
+                                  activeThread?.title ||
+                                  "AI Tutor Study Notes",
+                                subtitle: meta.moduleName || selectedModule?.name || null,
+                                subjectName: selectedSubject?.name || null,
+                                categoryLabel: "AI Tutor Notes",
+                                contentElement: el,
+                                student: studentMeta,
+                                includeStudentHeader: true,
+                              });
+                              if (!ok) toast.error("Could not prepare PDF print view");
+                            }}
+                          >
+                            <FileDown className="h-3 w-3 text-primary" />
+                            Export PDF
+                          </Button>
                           <Button
                             type="button"
                             size="sm"

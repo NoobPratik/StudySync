@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const customFieldSchema = z.object({
   label: z.string().min(1).max(60),
@@ -149,6 +150,17 @@ export async function PATCH(request: NextRequest) {
         ...profileData,
       },
       update: profileData,
+    });
+
+    const activeTerm = await ensureActiveTerm(user.id);
+    await prisma.academicTerm.update({
+      where: { id: activeTerm.id },
+      data: {
+        ...(d.semester !== undefined ? { semester: profileData.semester } : {}),
+        ...(d.semesterEndDate !== undefined
+          ? { semesterEndDate: profileData.semesterEndDate }
+          : {}),
+      },
     });
 
     let customFields: Array<{ label: string; value: string }> = [];

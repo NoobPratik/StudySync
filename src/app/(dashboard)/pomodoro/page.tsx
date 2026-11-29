@@ -1,23 +1,24 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { Clock } from "lucide-react";
 import { PomodoroWidget } from "@/components/pomodoro-widget";
+import { PageHeader } from "@/components/ui/page-header";
 
 export default function PomodoroPage() {
   return (
     <div className="space-y-6">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-      >
-        <h1 className="text-2xl sm:text-3xl font-bold">
-          Pomodoro <span className="gradient-text">Focus Engine</span>
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Deep work sessions tagged by subject (also available inside Study
-          Utilities)
-        </p>
-      </motion.div>
+      <PageHeader
+        icon={Clock}
+        eyebrow="Deep Work"
+        accentColor="violet"
+        title={
+          <>
+            Pomodoro <span className="gradient-text">Focus Engine</span>
+          </>
+        }
+        description="Deep work sessions tagged by subject (also available inside Study Utilities)"
+        includeAiLogs={false}
+      />
       <PomodoroWidget />
     </div>
   );

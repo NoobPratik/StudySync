@@ -8,6 +8,7 @@ import {
   resolveTimeZone,
   zonedWallTimeToUtc,
 } from "@/lib/timezone";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const bulkItemSchema = z.object({
   title: z.string().min(1).max(200),
@@ -75,6 +76,7 @@ export async function POST(request: NextRequest) {
         }
       : getZonedParts(new Date(), tz);
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const created = await prisma.$transaction(
       parsed.data.items.map((item) => {
         const occDay = nextOccurrenceDate(anchorParts, item.dayOfWeek);
@@ -117,6 +119,7 @@ export async function POST(request: NextRequest) {
         return prisma.calendarEvent.create({
           data: {
             userId: user.id,
+            termId: activeTerm.id,
             title: item.title.trim(),
             description: item.description?.trim() || null,
             eventType: item.eventType,

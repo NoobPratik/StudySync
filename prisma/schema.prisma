@@ -36,6 +36,18 @@ model User {
   notificationPref  NotificationPreference?
   notificationLogs  NotificationLog[]
   aiLogs            AiLog[]
+  academicTerms     AcademicTerm[]
+  sharedPacks       SharedSemesterPack[]
+  onlineProfile     OnlineProfile?
+  lfgPosts          LfgPost[]
+  lfgMemberships    LfgMembership[]
+  lfgMessages       LfgMessage[]
+  sentPeerRequests  PeerMatchRequest[]   @relation("PeerReqSender")
+  recvPeerRequests  PeerMatchRequest[]   @relation("PeerReqReceiver")
+  hostedPeerSessions PeerSession[]       @relation("PeerHost")
+  guestPeerSessions  PeerSession[]       @relation("PeerGuest")
+  peerMessages      PeerSessionMessage[]
+  peerSignals       PeerSignal[]
 }
 
 model Session {
@@ -127,6 +139,7 @@ model AiConfig {
 model ChatThread {
   id        String   @id @default(cuid())
   userId    String
+  termId    String?
   subjectId String?
   moduleId  String?
   topicId   String?
@@ -134,6 +147,7 @@ model ChatThread {
   title     String
 
   user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term     AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
   subject  Subject?      @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   module   Module?       @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   topic    Topic?        @relation(fields: [topicId], references: [id], onDelete: SetNull)
@@ -190,12 +204,14 @@ model ScratchNote {
 model FlashcardDeck {
   id        String   @id @default(cuid())
   userId    String
+  termId    String?
   subjectId String?
   title     String
   source    String?  // Note title or module scope description
 
-  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject Subject?    @relation(fields: [subjectId], references: [id])
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term    AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
+  subject Subject?      @relation(fields: [subjectId], references: [id])
   cards   Flashcard[]
 
   createdAt DateTime @default(now())
@@ -222,13 +238,15 @@ model Flashcard {
 model SamplePaper {
   id            String   @id @default(cuid())
   userId        String
+  termId        String?
   subjectId     String?
   title         String
   fileName      String
   extractedText String
 
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject   Subject?   @relation(fields: [subjectId], references: [id])
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term      AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
+  subject   Subject?      @relation(fields: [subjectId], references: [id])
   mockExams MockExam[]
 
   createdAt DateTime @default(now())
@@ -237,6 +255,7 @@ model SamplePaper {
 model MockExam {
   id              String    @id @default(cuid())
   userId          String
+  termId          String?
   subjectId       String?
   samplePaperId   String?
   title           String
@@ -246,9 +265,10 @@ model MockExam {
   score           Int?
   completedAt     DateTime?
 
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject     Subject?     @relation(fields: [subjectId], references: [id])
-  samplePaper SamplePaper? @relation(fields: [samplePaperId], references: [id])
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term        AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
+  subject     Subject?      @relation(fields: [subjectId], references: [id])
+  samplePaper SamplePaper?  @relation(fields: [samplePaperId], references: [id])
 
   createdAt DateTime @default(now())
 }
@@ -258,6 +278,7 @@ model MockExam {
 model CalendarEvent {
   id          String   @id @default(cuid())
   userId      String
+  termId      String?
   title       String
   description String?
   eventType   String   @default("CUSTOM") // LECTURE, HOLIDAY, EXAM, LAB, CUSTOM
@@ -268,7 +289,8 @@ model CalendarEvent {
   color       String?
   location    String?
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -279,6 +301,7 @@ model CalendarEvent {
 model Deadline {
   id           String   @id @default(cuid())
   userId       String
+  termId       String?
   title        String
   description  String?
   questions    String?  // Extracted text from uploaded assignment sheet or pasted questions
@@ -291,8 +314,9 @@ model Deadline {
   status       String   @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED
   subjectId    String?
 
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject Subject? @relation(fields: [subjectId], references: [id])
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term    AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
+  subject Subject?      @relation(fields: [subjectId], references: [id])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -303,12 +327,14 @@ model Deadline {
 model Subject {
   id       String  @id @default(cuid())
   userId   String
+  termId   String?
   name     String
   code     String?
   semester String?
   color    String  @default("#7C3AED")
 
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term             AcademicTerm?     @relation(fields: [termId], references: [id], onDelete: Cascade)
   modules          Module[]
   notes            Note[]
   deadlines        Deadline[]
@@ -359,6 +385,7 @@ model Topic {
 model Note {
   id            String   @id @default(cuid())
   userId        String
+  termId        String?
   subjectId     String?
   title         String
   fileName      String
@@ -368,8 +395,9 @@ model Note {
   extractedText String?
   uploadedAt    DateTime @default(now())
 
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject Subject? @relation(fields: [subjectId], references: [id])
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term    AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
+  subject Subject?      @relation(fields: [subjectId], references: [id])
 }
 
 // ─── Pomodoro Sessions ──────────────────────────────────────────────────────
@@ -377,14 +405,16 @@ model Note {
 model PomodoroSession {
   id            String   @id @default(cuid())
   userId        String
+  termId        String?
   subjectId     String?
   duration      Int      // in seconds
   breakDuration Int      @default(300) // 5 minutes in seconds
   sessionType   String   @default("FOCUS") // FOCUS, SHORT_BREAK, LONG_BREAK
   completedAt   DateTime @default(now())
 
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject Subject? @relation(fields: [subjectId], references: [id])
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  term    AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
+  subject Subject?      @relation(fields: [subjectId], references: [id])
 }
 
 // ─── Push Notifications & App Secrets ───────────────────────────────────────
@@ -442,4 +472,202 @@ model AiLog {
   createdAt    DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─── Semester Archiving & Pack Sharing ──────────────────────────────────────
+
+model AcademicTerm {
+  id              String    @id @default(cuid())
+  userId          String
+  name            String    // e.g. "Sem 1 — Chemistry Cycle"
+  cycle           String?   // e.g. "Chemistry Cycle", "Physics Cycle"
+  semester        String?   // e.g. "1st", "2nd"
+  semesterEndDate DateTime?
+  isActive        Boolean   @default(true)
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user             User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subjects         Subject[]
+  notes            Note[]
+  deadlines        Deadline[]
+  calendarEvents   CalendarEvent[]
+  pomodoroSessions PomodoroSession[]
+  chatThreads      ChatThread[]
+  flashcardDecks   FlashcardDeck[]
+  samplePapers     SamplePaper[]
+  mockExams        MockExam[]
+  sharedPacks      SharedSemesterPack[]
+}
+
+model SharedSemesterPack {
+  id                String   @id @default(cuid())
+  shareCode         String   @unique
+  ownerId           String
+  termId            String
+  title             String
+  description       String?
+  institution       String?
+  program           String?
+  branch            String?
+  semester          String?
+  cycle             String?
+  includeSyllabus   Boolean  @default(true)
+  includeNotes      Boolean  @default(true)
+  includeFlashcards Boolean  @default(true)
+  includePapers     Boolean  @default(true)
+  importCount       Int      @default(0)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  owner User         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  term  AcademicTerm @relation(fields: [termId], references: [id], onDelete: Cascade)
+}
+
+// ─── Online & Multiplayer (Opt-In Only) ─────────────────────────────────────
+
+model OnlineProfile {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  onlineEnabled      Boolean  @default(false) // Must manually opt in via Settings; otherwise completely private
+  showOnLeaderboard  Boolean  @default(true)
+  allowP2PMatch      Boolean  @default(true)
+  allowLfg           Boolean  @default(true)
+  displayName        String?
+  gender             String?  // Optional: Any / Female / Male / Non-binary
+  preferredLanguages String?  // Legacy combined JSON string[]
+  spokenLanguages    String?  // JSON string[] e.g. ["English", "Hindi"]
+  codingLanguages    String?  // JSON string[] e.g. ["Python", "TypeScript", "C"]
+  skills             String?  // JSON string[] e.g. ["React", "ML", "Embedded"]
+  strongSubjects     String?  // JSON string[] subjects user can teach
+  weakSubjects       String?  // JSON string[] subjects user wants help with
+  availabilitySlots  String?  // JSON array of { day, start, end }
+  timezone           String   @default("Asia/Kolkata")
+  bio                String?
+  contactHandle      String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LfgPost {
+  id                 String    @id @default(cuid())
+  creatorId          String
+  title              String
+  category           String    @default("HACKATHON") // HACKATHON | PROJECT | STUDY_GROUP
+  description        String    @default("")
+  eventOrCourse      String?
+  targetGender       String    @default("ANY") // ANY | FEMALE | MALE | COED
+  targetYear         String    @default("ANY") // ANY | 1st | 2nd | 3rd | 4th | PG
+  preferredLanguages String?   // Legacy combined JSON string[]
+  spokenLanguages    String?   // JSON string[] e.g. ["English", "Hindi"]
+  codingLanguages    String?   // JSON string[] e.g. ["Python", "React", "C"]
+  neededRoles        String?   // JSON string[]
+  institutionOnly    Boolean   @default(false)
+  maxMembers         Int       @default(4)
+  status             String    @default("OPEN") // OPEN | FULL | CLOSED
+  eventDate          DateTime?
+
+  creator     User            @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  memberships LfgMembership[]
+  messages    LfgMessage[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LfgMembership {
+  id     String  @id @default(cuid())
+  postId String
+  userId String
+  role   String?
+  pitch  String?
+  status String  @default("PENDING") // PENDING | ACCEPTED | DECLINED
+
+  post LfgPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([postId, userId])
+}
+
+model LfgMessage {
+  id        String   @id @default(cuid())
+  postId    String
+  userId    String
+  content   String
+  createdAt DateTime @default(now())
+
+  post LfgPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PeerMatchRequest {
+  id           String  @id @default(cuid())
+  senderId     String
+  receiverId   String
+  teachSubject String
+  learnSubject String
+  proposedSlot String?
+  message      String?
+  status       String  @default("PENDING") // PENDING | ACCEPTED | DECLINED | CANCELLED
+  sessionId    String?
+
+  sender   User @relation("PeerReqSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("PeerReqReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PeerSession {
+  id             String   @id @default(cuid())
+  hostId         String
+  guestId        String
+  title          String
+  teachTopicA    String?  // What host teaches
+  teachTopicB    String?  // What guest teaches
+  scheduledSlot  String?
+  status         String   @default("ACTIVE") // ACTIVE | ENDED
+  sharedNotes    String   @default("")
+  whiteboardJson String   @default("[]") // JSON array of stroke objects
+  whiteboardRev  Int      @default(0)
+  notesRev       Int      @default(0)
+
+  host     User                 @relation("PeerHost", fields: [hostId], references: [id], onDelete: Cascade)
+  guest    User                 @relation("PeerGuest", fields: [guestId], references: [id], onDelete: Cascade)
+  messages PeerSessionMessage[]
+  signals  PeerSignal[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PeerSessionMessage {
+  id        String   @id @default(cuid())
+  sessionId String
+  userId    String
+  content   String
+  createdAt DateTime @default(now())
+
+  session PeerSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PeerSignal {
+  id         String   @id @default(cuid())
+  sessionId  String
+  senderId   String
+  signalType String   // offer | answer | ice | hangup | presence
+  payload    String
+  createdAt  DateTime @default(now())
+
+  session PeerSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sender  User        @relation(fields: [senderId], references: [id], onDelete: Cascade)
 }

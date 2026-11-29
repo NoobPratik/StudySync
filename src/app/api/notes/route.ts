@@ -4,6 +4,7 @@ import fs from "fs/promises";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const UPLOAD_ROOT = path.resolve(
   process.cwd(),
@@ -21,9 +22,11 @@ export async function GET(request: NextRequest) {
   const subjectId = searchParams.get("subjectId");
   const search = searchParams.get("q")?.trim();
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const notes = await prisma.note.findMany({
     where: {
       userId: user.id,
+      termId: activeTerm.id,
       ...(subjectId && subjectId !== "ALL"
         ? subjectId === "UNASSIGNED"
           ? { subjectId: null }
@@ -141,9 +144,11 @@ export async function POST(request: NextRequest) {
 
     const relativePath = path.relative(UPLOAD_ROOT, destPath);
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const note = await prisma.note.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         subjectId,
         title,
         fileName: file.name,

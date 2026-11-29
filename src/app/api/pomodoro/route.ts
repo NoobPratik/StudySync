@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const createSessionSchema = z.object({
   subjectId: z.string().optional().nullable(),
@@ -27,9 +28,10 @@ export async function GET() {
   const startOfWeek = new Date(startOfToday);
   startOfWeek.setDate(startOfWeek.getDate() - 6);
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const [sessions, allFocusSessions] = await Promise.all([
     prisma.pomodoroSession.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       include: {
         subject: {
           select: { id: true, name: true, code: true, color: true },
@@ -39,7 +41,7 @@ export async function GET() {
       take: 30,
     }),
     prisma.pomodoroSession.findMany({
-      where: { userId: user.id, sessionType: "FOCUS" },
+      where: { userId: user.id, termId: activeTerm.id, sessionType: "FOCUS" },
       select: { duration: true, completedAt: true },
     }),
   ]);
@@ -101,9 +103,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const session = await prisma.pomodoroSession.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         subjectId: d.subjectId || null,
         duration: d.duration,
         breakDuration: d.breakDuration,

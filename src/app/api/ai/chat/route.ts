@@ -8,9 +8,11 @@ import {
   callAiChatStream,
   computeAiBudgets,
   formatMessagesForLog,
+  getStudentProfileContext,
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { ensureActiveTerm } from "@/lib/terms";
 import { formatSearchResultsForPrompt, searchWebTool } from "@/lib/web-search";
 
 const THREAD_INCLUDE = {
@@ -35,8 +37,9 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const threads = await prisma.chatThread.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, termId: activeTerm.id },
     include: THREAD_INCLUDE,
     orderBy: { updatedAt: "desc" },
   });
@@ -106,7 +109,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const cfg = await getUserAiConfig(user.id);
+    const activeTerm = await ensureActiveTerm(user.id);
+    const [cfg, studentProfile] = await Promise.all([
+      getUserAiConfig(user.id),
+      getStudentProfileContext(user.id),
+    ]);
     const budgets = computeAiBudgets(cfg.contextWindow);
 
     const studyCtx = await buildCourseStudyContext({
@@ -209,6 +216,7 @@ export async function POST(request: NextRequest) {
           : "General Course Material",
         moduleLabel: studyCtx.module?.name || null,
         topicLabel: studyCtx.topic?.name || null,
+        studentProfileLine: studentProfile.summaryLine,
         syllabusContext: studyCtx.syllabusContext,
         materialExcerpts: studyCtx.materialExcerpts,
         webBlock,
@@ -228,6 +236,7 @@ export async function POST(request: NextRequest) {
       thread = await prisma.chatThread.create({
         data: {
           userId: user.id,
+          termId: activeTerm.id,
           subjectId: studyCtx.subject?.id || null,
           moduleId: studyCtx.module?.id || null,
           topicId: studyCtx.topic?.id || null,

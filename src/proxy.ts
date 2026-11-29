@@ -12,6 +12,11 @@ const protectedPrefixes = [
   "/chat",
   "/profile",
   "/settings",
+  "/semesters",
+  "/packs",
+  "/lfg",
+  "/connect",
+  "/leaderboard",
 ];
 
 const authPrefixes = ["/login", "/register"];

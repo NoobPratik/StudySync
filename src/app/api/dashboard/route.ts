@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { expandCalendarEvents } from "@/lib/calendar-recurrence";
 import { getZonedDayBounds, resolveTimeZone } from "@/lib/timezone";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const DEFAULT_CARD_ORDER = [
   "deadlines",
@@ -25,6 +26,7 @@ export async function GET(request: NextRequest) {
   const in7Days = new Date(startOfToday.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   const sevenDaysAgo = new Date(startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
+  const activeTerm = await ensureActiveTerm(user.id);
 
   const [
     upcomingDeadlines,
@@ -47,6 +49,7 @@ export async function GET(request: NextRequest) {
     prisma.deadline.findMany({
       where: {
         userId: user.id,
+        termId: activeTerm.id,
         status: { not: "COMPLETED" },
       },
       include: {
@@ -58,15 +61,16 @@ export async function GET(request: NextRequest) {
     prisma.deadline.count({
       where: {
         userId: user.id,
+        termId: activeTerm.id,
         status: { not: "COMPLETED" },
       },
     }),
     prisma.calendarEvent.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       orderBy: { startAt: "asc" },
     }),
     prisma.subject.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       orderBy: { createdAt: "asc" },
       include: {
         modules: {
@@ -79,9 +83,9 @@ export async function GET(request: NextRequest) {
         },
       },
     }),
-    prisma.note.count({ where: { userId: user.id } }),
+    prisma.note.count({ where: { userId: user.id, termId: activeTerm.id } }),
     prisma.note.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       select: {
         id: true,
         title: true,
@@ -96,6 +100,7 @@ export async function GET(request: NextRequest) {
     prisma.pomodoroSession.findMany({
       where: {
         userId: user.id,
+        termId: activeTerm.id,
         sessionType: "FOCUS",
         completedAt: { gte: startOfToday },
       },
@@ -104,6 +109,7 @@ export async function GET(request: NextRequest) {
     prisma.pomodoroSession.findMany({
       where: {
         userId: user.id,
+        termId: activeTerm.id,
         sessionType: "FOCUS",
         completedAt: { gte: sevenDaysAgo },
       },
@@ -125,7 +131,7 @@ export async function GET(request: NextRequest) {
       where: { userId: user.id, isCompleted: false },
     }),
     prisma.flashcardDeck.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       orderBy: { updatedAt: "desc" },
       take: 3,
       select: {
@@ -137,13 +143,13 @@ export async function GET(request: NextRequest) {
     }),
     prisma.flashcard.count({
       where: {
-        deck: { userId: user.id },
+        deck: { userId: user.id, termId: activeTerm.id },
         nextReviewAt: { lte: now },
       },
     }),
-    prisma.mockExam.count({ where: { userId: user.id } }),
+    prisma.mockExam.count({ where: { userId: user.id, termId: activeTerm.id } }),
     prisma.mockExam.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       orderBy: { createdAt: "desc" },
       take: 2,
       select: {
@@ -155,7 +161,7 @@ export async function GET(request: NextRequest) {
       },
     }),
     prisma.chatThread.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, termId: activeTerm.id },
       orderBy: { updatedAt: "desc" },
       take: 3,
       select: {
@@ -320,6 +326,13 @@ export async function GET(request: NextRequest) {
     recentChats,
     nextStudyTarget,
     profile,
+    activeTerm: {
+      id: activeTerm.id,
+      name: activeTerm.name,
+      cycle: activeTerm.cycle,
+      semester: activeTerm.semester,
+      archivedAt: activeTerm.archivedAt,
+    },
     cardOrder,
     aiBriefing,
   });

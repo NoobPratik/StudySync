@@ -11,6 +11,7 @@ import {
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { ensureActiveTerm } from "@/lib/terms";
 
 export async function GET() {
   const user = await getApiUser();
@@ -18,8 +19,9 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const mockExams = await prisma.mockExam.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, termId: activeTerm.id },
     include: {
       subject: { select: { id: true, name: true, code: true, color: true } },
       samplePaper: { select: { id: true, title: true } },
@@ -212,9 +214,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const exam = await prisma.mockExam.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         subjectId: subject.id,
         samplePaperId: samplePaper?.id || null,
         title:

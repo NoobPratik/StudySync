@@ -1,42 +1,36 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
 import {
+  Wrench,
   CheckSquare,
   StickyNote,
-  Clock,
   Plus,
   Trash2,
-  CheckCircle2,
   Circle,
+  CheckCircle2,
   Pin,
-  Save,
+  Edit2,
   Wand2,
   Loader2,
-  Wrench,
-  Edit2,
   Copy,
-  Eye,
-  RotateCcw,
+  Save,
+  Sparkles,
+  Calendar,
 } from "lucide-react";
-import { StudyHeroEmblem } from "@/components/ui/study-emblem";
-import { MarkdownRenderer } from "@/components/markdown-renderer";
-import { useAiStatus } from "@/hooks/use-ai-status";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { DateInputDDMMYYYY } from "@/components/ui/date-input";
+import { SegmentedControl } from "@/components/ui/studio-controls";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogDescription,
 } from "@/components/ui/dialog";
-import { toast } from "sonner";
-import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   Select,
   SelectContent,
@@ -45,6 +39,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { PomodoroWidget } from "@/components/pomodoro-widget";
+import { PageHeader } from "@/components/ui/page-header";
+import { MarkdownRenderer } from "@/components/markdown-renderer";
+import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn, formatDate } from "@/lib/utils";
 
 interface TodoItem {
@@ -75,6 +72,7 @@ const NOTE_COLORS = [
 
 export default function UtilitiesPage() {
   const { aiEnabled } = useAiStatus();
+  const [deskMode, setDeskMode] = useState<"DESK" | "POMODORO">("DESK");
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [scratchNotes, setScratchNotes] = useState<ScratchNote[]>([]);
   const [loading, setLoading] = useState(true);
@@ -83,9 +81,7 @@ export default function UtilitiesPage() {
   const [todoTitle, setTodoTitle] = useState("");
   const [todoCat, setTodoCat] = useState<TodoItem["category"]>("COLLEGE");
   const [todoDue, setTodoDue] = useState("");
-  const [todoFilter, setTodoFilter] = useState<"ALL" | "PENDING" | "DONE">(
-    "ALL",
-  );
+  const [todoFilter, setTodoFilter] = useState<"ALL" | "PENDING" | "DONE">("ALL");
 
   // Scratchpad form & Keep-style viewer modal
   const [noteTitle, setNoteTitle] = useState("");
@@ -203,9 +199,7 @@ export default function UtilitiesPage() {
         const next = editingNoteId
           ? prev.map((n) => (n.id === saved.id ? saved : n))
           : [saved, ...prev];
-        return next.sort(
-          (a, b) => Number(b.pinned) - Number(a.pinned),
-        );
+        return next.sort((a, b) => Number(b.pinned) - Number(a.pinned));
       });
       setEditingNoteId(null);
       setNoteTitle("");
@@ -269,7 +263,6 @@ export default function UtilitiesPage() {
       if (!res.ok) throw new Error(json.error || "Optimization failed");
 
       if (target === "modal") {
-        // Preserve original raw before replacing
         setModalRawContent((prev) => prev || srcContent);
         if (json.title) setModalTitle(json.title);
         if (json.content) setModalContent(json.content);
@@ -334,584 +327,553 @@ export default function UtilitiesPage() {
     return true;
   });
 
+  const pendingTodoCount = todos.filter((t) => !t.isCompleted).length;
+
   return (
-    <div className="space-y-6">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-      >
-        <StudyHeroEmblem icon={Wrench} eyebrow="Productivity Suite" accentColor="indigo" />
-        <h1 className="text-2xl sm:text-3xl font-bold">
-          Study <span className="gradient-text">Utilities Hub</span>
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Non-subject college To-Dos, quick Brainstorm scratchpad, and Pomodoro
-          focus timer in one workspace
-        </p>
-      </motion.div>
+    <div className="space-y-5">
+      <PageHeader
+        icon={Wrench}
+        eyebrow="Productivity Desk"
+        accentColor="indigo"
+        title={
+          <>
+            Study <span className="gradient-text">Utilities</span>
+          </>
+        }
+        description="Split To-Do checklist, AI-formatted Brainstorm scratchpad, and integrated Focus Pomodoro."
+        primaryAction={
+          <SegmentedControl
+            value={deskMode}
+            onChange={(v) => setDeskMode(v as "DESK" | "POMODORO")}
+            options={[
+              { value: "DESK", label: "Tasks & Brainstorm" },
+              { value: "POMODORO", label: "Focus Timer" },
+            ]}
+          />
+        }
+        includeAiLogs={false}
+      />
 
-      <Tabs defaultValue="todos">
-        <TabsList>
-          <TabsTrigger value="todos" className="gap-1.5">
-            <CheckSquare className="h-4 w-4" />
-            To-Do List ({todos.filter((t) => !t.isCompleted).length})
-          </TabsTrigger>
-          <TabsTrigger value="brainstorm" className="gap-1.5">
-            <StickyNote className="h-4 w-4" />
-            Brainstorm Pad ({scratchNotes.length})
-          </TabsTrigger>
-          <TabsTrigger value="pomodoro" className="gap-1.5">
-            <Clock className="h-4 w-4" />
-            Pomodoro Timer
-          </TabsTrigger>
-        </TabsList>
+      {deskMode === "POMODORO" ? (
+        <PomodoroWidget />
+      ) : (
+        <div className="space-y-5">
+          {/* Symmetric Equal-Height Capture Row (zero empty left hole) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* LEFT PANE (6 cols): Structured To-Do Checklist */}
+            <section className="lg:col-span-6 studio-shell overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckSquare className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold">To-Do Checklist</h2>
+                <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground">
+                  {pendingTodoCount}
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                {(["ALL", "PENDING", "DONE"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setTodoFilter(f)}
+                    className={cn(
+                      "px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors",
+                      todoFilter === f
+                        ? "bg-primary text-white"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {f === "ALL" ? "All" : f === "PENDING" ? "Open" : "Done"}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        {/* TAB 1: TO-DO LIST */}
-        <TabsContent value="todos" className="space-y-4">
-          <Card className="p-4">
             <form
               onSubmit={addTodo}
-              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+              className="p-3.5 border-b border-white/[0.06] bg-black/20 space-y-2"
             >
-              <Input
-                placeholder="Add a college/personal task (e.g., Pay exam fee, Collect ID card, Print lab manual)..."
-                value={todoTitle}
-                onChange={(e) => setTodoTitle(e.target.value)}
-                className="flex-1"
-              />
-              <Select
-                value={todoCat}
-                onValueChange={(v) => setTodoCat(v as TodoItem["category"])}
-              >
-                <SelectTrigger className="w-full sm:w-[140px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="COLLEGE">College</SelectItem>
-                  <SelectItem value="GENERAL">General</SelectItem>
-                  <SelectItem value="ERRAND">Errand</SelectItem>
-                  <SelectItem value="PERSONAL">Personal</SelectItem>
-                </SelectContent>
-              </Select>
-              <Input
-                type="date"
-                value={todoDue}
-                onChange={(e) => setTodoDue(e.target.value)}
-                className="w-full sm:w-[155px]"
-              />
-              <Button type="submit" variant="glow">
-                <Plus className="h-4 w-4" /> Add Task
-              </Button>
+              <div className="flex items-center gap-2">
+                <Input
+                  placeholder="Add task or campus errand..."
+                  value={todoTitle}
+                  onChange={(e) => setTodoTitle(e.target.value)}
+                  className="h-8 text-xs bg-black/30 border-white/10"
+                />
+                <Button type="submit" size="sm" variant="glow" className="h-8 px-3 shrink-0">
+                  <Plus className="h-3.5 w-3.5" /> Add
+                </Button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={todoCat}
+                  onValueChange={(v) => setTodoCat(v as TodoItem["category"])}
+                >
+                  <SelectTrigger className="h-7 text-[11px] w-32 bg-black/30 border-white/10">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="COLLEGE">College</SelectItem>
+                    <SelectItem value="GENERAL">General</SelectItem>
+                    <SelectItem value="ERRAND">Errand</SelectItem>
+                    <SelectItem value="PERSONAL">Personal</SelectItem>
+                  </SelectContent>
+                </Select>
+                <div className="flex-1">
+                  <DateInputDDMMYYYY
+                    value={todoDue}
+                    onChange={setTodoDue}
+                  />
+                </div>
+              </div>
             </form>
-          </Card>
 
-          <div className="flex items-center gap-2">
-            {(
-              [
-                { id: "ALL", label: `All (${todos.length})` },
-                {
-                  id: "PENDING",
-                  label: `Pending (${todos.filter((t) => !t.isCompleted).length})`,
-                },
-                {
-                  id: "DONE",
-                  label: `Done (${todos.filter((t) => t.isCompleted).length})`,
-                },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                onClick={() => setTodoFilter(f.id)}
-                className={cn(
-                  "px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-colors",
-                  todoFilter === f.id
-                    ? "bg-primary/20 border-primary/50 text-primary"
-                    : "border-glass-border text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          {loading ? (
-            <div className="h-40 rounded-xl shimmer" />
-          ) : visibleTodos.length === 0 ? (
-            <Card className="p-10 text-center text-sm text-muted-foreground">
-              No tasks here yet. Add quick college admin, club, or personal
-              tasks above.
-            </Card>
-          ) : (
-            <div className="space-y-2">
-              {visibleTodos.map((item) => (
-                <Card key={item.id} className="p-3.5">
-                  <CardContent className="p-0 flex items-center justify-between gap-3">
+            {loading ? (
+              <div className="p-4 space-y-2">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-10 rounded-lg shimmer" />
+                ))}
+              </div>
+            ) : visibleTodos.length === 0 ? (
+              <p className="text-xs text-muted-foreground text-center py-8 px-4">
+                No tasks matching this filter.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/[0.05] max-h-[480px] overflow-y-auto">
+                {visibleTodos.map((item) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "px-4 py-2.5 flex items-center justify-between gap-2.5 hover:bg-white/[0.025] transition-colors",
+                      item.isCompleted && "opacity-60",
+                    )}
+                  >
                     <button
+                      type="button"
                       onClick={() => toggleTodo(item)}
-                      className="flex items-center gap-3 text-left flex-1 min-w-0 cursor-pointer"
+                      className="flex items-center gap-2.5 text-left flex-1 min-w-0 cursor-pointer"
                     >
                       {item.isCompleted ? (
-                        <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
                       ) : (
-                        <Circle className="h-5 w-5 text-muted-foreground shrink-0" />
+                        <Circle className="h-4 w-4 text-muted-foreground shrink-0" />
                       )}
-                      <span
-                        className={cn(
-                          "text-sm font-medium break-words",
-                          item.isCompleted &&
-                            "line-through text-muted-foreground",
-                        )}
-                      >
-                        {item.title}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={cn(
+                            "text-xs font-medium truncate",
+                            item.isCompleted && "line-through text-muted-foreground",
+                          )}
+                        >
+                          {item.title}
+                        </p>
+                        <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                          <span className="uppercase">{item.category}</span>
+                          {item.dueDate && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Calendar className="h-2.5 w-2.5" />
+                              {formatDate(item.dueDate)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </button>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="outline" className="text-[10px]">
-                        {item.category}
-                      </Badge>
-                      {item.dueDate && (
-                        <span className="text-xs text-muted-foreground">
-                          {formatDate(item.dueDate)}
-                        </span>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 text-destructive"
-                        onClick={() => deleteTodo(item.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
-        </TabsContent>
-
-        {/* TAB 2: BRAINSTORM PAD */}
-        <TabsContent value="brainstorm" className="space-y-6">
-          {/* Full-width Spacious Editor on Top */}
-          <Card className="p-5 sm:p-6 gradient-border space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <StickyNote className="h-4.5 w-4.5 text-primary" />
-                <h3 className="font-semibold text-base">
-                  {editingNoteId
-                    ? "Edit Brainstorm Note"
-                    : "Brainstorm & Rough Notes Canvas"}
-                </h3>
+                    <button
+                      type="button"
+                      onClick={() => deleteTodo(item.id)}
+                      className="text-muted-foreground hover:text-rose-400 p-1 cursor-pointer shrink-0"
+                      title="Delete task"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
               </div>
-              <span className="text-xs text-muted-foreground">
-                {noteContent.length} characters
-              </span>
-            </div>
+            )}
+          </section>
 
-            <form onSubmit={saveScratchNote} className="space-y-4">
-              <Input
-                placeholder="Note Title (e.g., Hackathon architecture, Club event checklist, Physics formulas...)"
-                value={noteTitle}
-                onChange={(e) => setNoteTitle(e.target.value)}
-                className="text-base font-medium"
-                required
-              />
-              <Textarea
-                rows={10}
-                placeholder={
-                  aiEnabled
-                    ? "Dump rough thoughts, drafts, meeting minutes, or code snippets here — click AI Optimize to format and structure..."
-                    : "Write thoughts, rough drafts, meeting minutes, or code snippets here..."
-                }
-                value={noteContent}
-                onChange={(e) => setNoteContent(e.target.value)}
-                className="min-h-[240px] leading-relaxed text-sm resize-y"
-              />
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground mr-1">
-                    Accent:
-                  </span>
+          {/* RIGHT PANE (6 cols): Quick Brainstorm Pad */}
+          <form
+            onSubmit={saveScratchNote}
+            className="lg:col-span-6 studio-shell p-4 sm:p-5 flex flex-col justify-between gap-3"
+          >
+            <div className="space-y-3 flex-1 flex flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold flex items-center gap-1.5">
+                  <StickyNote className="h-4 w-4 text-primary" />
+                  {editingNoteId ? "Editing Note" : "Quick Brainstorm Pad"}
+                </span>
+                <div className="flex items-center gap-1.5">
                   {NOTE_COLORS.map((c) => (
                     <button
                       key={c}
                       type="button"
                       onClick={() => setNoteColor(c)}
                       className={cn(
-                        "h-6 w-6 rounded-full border-2 cursor-pointer transition-transform",
-                        noteColor === c
-                          ? "border-white scale-110"
-                          : "border-transparent hover:scale-105",
+                        "h-4.5 w-4.5 rounded-full cursor-pointer transition-transform",
+                        noteColor === c && "ring-2 ring-white scale-110",
                       )}
                       style={{ backgroundColor: c }}
                     />
                   ))}
                 </div>
-                <div className="flex items-center gap-2 flex-wrap justify-end">
-                  {editingNoteId && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setEditingNoteId(null);
-                        setNoteTitle("");
-                        setNoteContent("");
-                        setNoteRawContent(null);
-                      }}
-                    >
-                      Cancel Edit
-                    </Button>
-                  )}
-                  {noteRawContent && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setNoteContent(noteRawContent);
-                        setNoteRawContent(null);
-                        toast.info("Restored original unedited text");
-                      }}
-                      title="Revert back to your raw unoptimized draft"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> Restore Raw
-                    </Button>
-                  )}
-                  {aiEnabled && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleOptimizeNote("canvas")}
-                      disabled={optimizing || !noteContent.trim()}
-                    >
-                      {optimizing ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                          Optimizing...
-                        </>
-                      ) : (
-                        <>
-                          <Wand2 className="h-3.5 w-3.5 text-primary" />
-                          AI Optimize
-                        </>
-                      )}
-                    </Button>
-                  )}
-                  <Button type="submit" variant="glow" size="sm">
-                    <Save className="h-3.5 w-3.5" />{" "}
-                    {editingNoteId ? "Update Note" : "Save Note"}
-                  </Button>
-                </div>
               </div>
-            </form>
-          </Card>
 
-          {/* Saved Notes Grid Below */}
-          <div className="space-y-3">
-            <h4 className="text-sm font-semibold text-muted-foreground">
-              Captured Notes ({scratchNotes.length})
-            </h4>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {scratchNotes.length === 0 ? (
-                <Card className="md:col-span-2 lg:col-span-3 p-10 text-center text-sm text-muted-foreground">
-                  No brainstorm notes yet. Write in the canvas above and hit
-                  Save Note.
-                </Card>
-              ) : (
-                scratchNotes.map((note) => (
-                  <Card
-                    key={note.id}
-                    className="p-4 flex flex-col justify-between gap-3 hover:border-primary/50 hover:bg-muted/30 transition-all"
-                    style={{ borderTop: `3px solid ${note.color}` }}
-                  >
-                    <div
-                      onClick={() => openKeepNoteModal(note)}
-                      className="space-y-2 cursor-pointer flex-1"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className="font-semibold text-sm text-foreground leading-snug">
-                          {note.title}
-                        </h4>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {note.rawContent && (
-                            <Badge variant="outline" className="text-[10px]">
-                              AI + Raw
-                            </Badge>
-                          )}
-                          {note.pinned && (
-                            <Pin className="h-3.5 w-3.5 text-primary" />
-                          )}
-                        </div>
-                      </div>
-                      <p className="text-xs text-muted-foreground whitespace-pre-wrap line-clamp-6">
-                        {note.content || "Empty note"}
-                      </p>
-                    </div>
+              <Input
+                placeholder="Note title..."
+                value={noteTitle}
+                onChange={(e) => setNoteTitle(e.target.value)}
+                className="h-9 text-sm font-medium bg-black/25 border-white/10"
+              />
 
-                    <div className="flex items-center justify-between pt-2 border-t border-glass-border/50">
-                      <span className="text-[11px] text-muted-foreground">
-                        {formatDate(note.updatedAt)}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => openKeepNoteModal(note)}
-                          title="Open note"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => togglePin(note)}
-                          title={note.pinned ? "Unpin" : "Pin to top"}
-                        >
-                          <Pin
-                            className={cn(
-                              "h-3.5 w-3.5",
-                              note.pinned && "text-primary",
-                            )}
-                          />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive"
-                          onClick={() => deleteScratchNote(note.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  </Card>
-                ))
-              )}
+              <Textarea
+                rows={4}
+                placeholder="Jot down lecture thoughts, quick formulas, or rough project outlines..."
+                value={noteContent}
+                onChange={(e) => setNoteContent(e.target.value)}
+                className="text-xs leading-relaxed bg-black/25 border-white/10 flex-1 min-h-[110px]"
+              />
             </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+              {aiEnabled ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs border-primary/40 text-accent"
+                  disabled={optimizing || !noteContent.trim()}
+                  onClick={() => handleOptimizeNote("canvas")}
+                >
+                  {optimizing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3.5 w-3.5 text-primary" />
+                  )}
+                  {optimizing ? "Polishing..." : "AI Format Draft"}
+                </Button>
+              ) : (
+                <span className="text-[11px] text-muted-foreground">
+                  Supports Markdown
+                </span>
+              )}
+
+              <div className="flex items-center gap-2">
+                {editingNoteId && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 text-xs"
+                    onClick={() => {
+                      setEditingNoteId(null);
+                      setNoteTitle("");
+                      setNoteContent("");
+                      setNoteRawContent(null);
+                    }}
+                  >
+                    Cancel Edit
+                  </Button>
+                )}
+                <Button type="submit" size="sm" variant="glow" className="h-8 text-xs">
+                  <Save className="h-3.5 w-3.5" />
+                  {editingNoteId ? "Update Note" : "Save Note"}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        {/* Full-Width Brainstorm Notes Wall */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              Saved Brainstorm Notes ({scratchNotes.length})
+            </h2>
           </div>
 
-          {/* Google Keep–Style Popout Note Dialog */}
-          <Dialog
-            open={Boolean(viewingNote)}
-            onOpenChange={(open) => !open && setViewingNote(null)}
-          >
-            <DialogContent
-              className="max-w-2xl max-h-[88vh] overflow-y-auto"
-              style={
-                viewingNote
-                  ? { borderTop: `4px solid ${modalEditing ? modalColor : viewingNote.color}` }
-                  : undefined
-              }
-            >
-              {viewingNote && (
-                <>
-                  <DialogHeader>
-                    <div className="flex items-start justify-between gap-3 pr-6">
-                      <div className="space-y-1 flex-1 min-w-0">
-                        {modalEditing ? (
-                          <Input
-                            value={modalTitle}
-                            onChange={(e) => setModalTitle(e.target.value)}
-                            className="text-lg font-semibold"
-                          />
-                        ) : (
-                          <DialogTitle className="text-xl break-words">
-                            {viewingNote.title}
-                          </DialogTitle>
-                        )}
-                        <DialogDescription className="flex items-center gap-2 text-xs">
-                          <span>Updated {formatDate(viewingNote.updatedAt)}</span>
-                          {viewingNote.rawContent && !modalEditing && (
-                            <span className="inline-flex rounded-lg bg-muted p-0.5 ml-2">
-                              <button
-                                type="button"
-                                onClick={() => setViewMode("OPTIMIZED")}
-                                className={cn(
-                                  "px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
-                                  viewMode === "OPTIMIZED"
-                                    ? "bg-primary text-white"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                AI Formatted
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setViewMode("RAW")}
-                                className={cn(
-                                  "px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
-                                  viewMode === "RAW"
-                                    ? "bg-primary text-white"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                Original Raw
-                              </button>
-                            </span>
+          {scratchNotes.length === 0 ? (
+            <div className="studio-shell p-8 text-center text-xs text-muted-foreground">
+              No brainstorm notes yet — capture rough ideas above and polish them with AI.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {scratchNotes.map((note) => (
+                <div
+                  key={note.id}
+                  onClick={() => openKeepNoteModal(note)}
+                  className="studio-shell p-4 space-y-2.5 hover:border-primary/45 transition-colors cursor-pointer border-t-2 flex flex-col justify-between"
+                  style={{ borderTopColor: note.color }}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-foreground truncate">
+                        {note.title}
+                      </h3>
+                      <div
+                        className="flex items-center gap-0.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => togglePin(note)}
+                          className={cn(
+                            "p-1 rounded hover:bg-white/10 cursor-pointer",
+                            note.pinned ? "text-primary" : "text-muted-foreground",
                           )}
-                        </DialogDescription>
+                          title={note.pinned ? "Unpin" : "Pin"}
+                        >
+                          <Pin className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNoteId(note.id);
+                            setNoteTitle(note.title);
+                            setNoteContent(note.content);
+                            setNoteRawContent(note.rawContent || null);
+                            setNoteColor(note.color);
+                          }}
+                          className="p-1 rounded hover:bg-white/10 text-muted-foreground hover:text-foreground cursor-pointer"
+                          title="Load into composer"
+                        >
+                          <Edit2 className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteScratchNote(note.id)}
+                          className="p-1 rounded hover:bg-white/10 text-muted-foreground hover:text-rose-400 cursor-pointer"
+                          title="Delete"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </div>
                     </div>
-                  </DialogHeader>
 
-                  {modalEditing ? (
-                    <div className="space-y-4 py-2">
-                      <Textarea
-                        rows={12}
-                        value={modalContent}
-                        onChange={(e) => setModalContent(e.target.value)}
-                        className="min-h-[260px] text-sm leading-relaxed"
+                    <div className="text-xs text-muted-foreground line-clamp-4">
+                      <MarkdownRenderer content={note.content || "_Empty_"} />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-2 border-t border-white/[0.06]">
+                    <span className="tabular-nums">{formatDate(note.updatedAt)}</span>
+                    {note.rawContent && (
+                      <span className="inline-flex items-center gap-1 text-accent">
+                        <Sparkles className="h-2.5 w-2.5" /> AI Polished
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+      )}
+
+      {/* Keep-style Full Note Viewer Modal */}
+      <Dialog
+        open={Boolean(viewingNote)}
+        onOpenChange={(o) => !o && setViewingNote(null)}
+      >
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          {viewingNote && (
+            <>
+              <DialogHeader>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    {modalEditing ? (
+                      <Input
+                        value={modalTitle}
+                        onChange={(e) => setModalTitle(e.target.value)}
+                        className="text-lg font-semibold"
                       />
-                      <div className="flex items-center justify-between flex-wrap gap-2">
-                        <div className="flex items-center gap-1.5">
-                          {NOTE_COLORS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() => setModalColor(c)}
-                              className={cn(
-                                "h-6 w-6 rounded-full border-2 cursor-pointer",
-                                modalColor === c
-                                  ? "border-white scale-110"
-                                  : "border-transparent",
-                              )}
-                              style={{ backgroundColor: c }}
-                            />
-                          ))}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {aiEnabled && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleOptimizeNote("modal")}
-                              disabled={optimizing}
-                            >
-                              {optimizing ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Wand2 className="h-3.5 w-3.5 text-primary" />
-                              )}
-                              AI Optimize
-                            </Button>
-                          )}
-                          <Button
+                    ) : (
+                      <DialogTitle className="text-xl break-words">
+                        {viewingNote.title}
+                      </DialogTitle>
+                    )}
+                    <DialogDescription className="flex items-center gap-2 text-xs mt-1">
+                      <span>Updated {formatDate(viewingNote.updatedAt)}</span>
+                      {viewingNote.rawContent && !modalEditing && (
+                        <span className="inline-flex rounded-lg bg-muted p-0.5 ml-2">
+                          <button
                             type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setModalEditing(false)}
+                            onClick={() => setViewMode("OPTIMIZED")}
+                            className={cn(
+                              "px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
+                              viewMode === "OPTIMIZED"
+                                ? "bg-primary text-white"
+                                : "text-muted-foreground hover:text-foreground",
+                            )}
                           >
-                            Cancel
-                          </Button>
-                          <Button
+                            AI Formatted
+                          </button>
+                          <button
                             type="button"
-                            variant="glow"
-                            size="sm"
-                            onClick={saveModalEdit}
+                            onClick={() => setViewMode("RAW")}
+                            className={cn(
+                              "px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
+                              viewMode === "RAW"
+                                ? "bg-primary text-white"
+                                : "text-muted-foreground hover:text-foreground",
+                            )}
                           >
-                            <Save className="h-3.5 w-3.5" /> Save Changes
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="rounded-xl border border-glass-border bg-muted/35 p-4 sm:p-5 min-h-[160px]">
-                        {viewMode === "RAW" && viewingNote.rawContent ? (
-                          <pre className="whitespace-pre-wrap font-sans text-sm text-foreground/90 leading-relaxed">
-                            {viewingNote.rawContent}
-                          </pre>
-                        ) : (
-                          <MarkdownRenderer
-                            content={viewingNote.content || "_Empty note_"}
-                          />
-                        )}
-                      </div>
+                            Original Raw
+                          </button>
+                        </span>
+                      )}
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
 
-                      <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-glass-border/60">
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setModalEditing(true)}
-                          >
-                            <Edit2 className="h-3.5 w-3.5" /> Edit
-                          </Button>
-                          {aiEnabled && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleOptimizeNote("modal")}
-                              disabled={optimizing}
-                            >
-                              <Wand2 className="h-3.5 w-3.5 text-primary" />{" "}
-                              {viewingNote.rawContent ? "Re-Optimize" : "AI Optimize"}
-                            </Button>
+              {modalEditing ? (
+                <div className="space-y-4 py-2">
+                  <Textarea
+                    rows={12}
+                    value={modalContent}
+                    onChange={(e) => setModalContent(e.target.value)}
+                    className="min-h-[260px] text-sm leading-relaxed"
+                  />
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {NOTE_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setModalColor(c)}
+                          className={cn(
+                            "h-6 w-6 rounded-full border-2 cursor-pointer",
+                            modalColor === c
+                              ? "border-white scale-110"
+                              : "border-transparent",
                           )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={async () => {
-                              const text =
-                                viewMode === "RAW" && viewingNote.rawContent
-                                  ? viewingNote.rawContent
-                                  : viewingNote.content;
-                              await navigator.clipboard.writeText(text);
-                              toast.success("Copied note!");
-                            }}
-                          >
-                            <Copy className="h-3.5 w-3.5" /> Copy
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => togglePin(viewingNote)}
-                          >
-                            <Pin
-                              className={cn(
-                                "h-3.5 w-3.5",
-                                viewingNote.pinned && "text-primary",
-                              )}
-                            />
-                            {viewingNote.pinned ? "Unpin" : "Pin"}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="text-destructive"
-                            onClick={() => deleteScratchNote(viewingNote.id)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> Delete
-                          </Button>
-                        </div>
-                      </div>
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
                     </div>
-                  )}
-                </>
+                    <div className="flex items-center gap-2">
+                      {aiEnabled && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleOptimizeNote("modal")}
+                          disabled={optimizing}
+                        >
+                          {optimizing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="h-3.5 w-3.5 text-primary" />
+                          )}
+                          AI Optimize
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setModalEditing(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="glow"
+                        size="sm"
+                        onClick={saveModalEdit}
+                      >
+                        <Save className="h-3.5 w-3.5" /> Save Changes
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-glass-border bg-muted/35 p-4 sm:p-5 min-h-[160px]">
+                    {viewMode === "RAW" && viewingNote.rawContent ? (
+                      <pre className="whitespace-pre-wrap font-sans text-sm text-foreground/90 leading-relaxed">
+                        {viewingNote.rawContent}
+                      </pre>
+                    ) : (
+                      <MarkdownRenderer
+                        content={viewingNote.content || "_Empty note_"}
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-glass-border/60">
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setModalEditing(true)}
+                      >
+                        <Edit2 className="h-3.5 w-3.5" /> Edit
+                      </Button>
+                      {aiEnabled && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleOptimizeNote("modal")}
+                          disabled={optimizing}
+                        >
+                          <Wand2 className="h-3.5 w-3.5 text-primary" />{" "}
+                          {viewingNote.rawContent ? "Re-Optimize" : "AI Optimize"}
+                        </Button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={async () => {
+                          const text =
+                            viewMode === "RAW" && viewingNote.rawContent
+                              ? viewingNote.rawContent
+                              : viewingNote.content;
+                          await navigator.clipboard.writeText(text);
+                          toast.success("Copied note!");
+                        }}
+                      >
+                        <Copy className="h-3.5 w-3.5" /> Copy
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => togglePin(viewingNote)}
+                      >
+                        <Pin
+                          className={cn(
+                            "h-3.5 w-3.5",
+                            viewingNote.pinned && "text-primary",
+                          )}
+                        />
+                        {viewingNote.pinned ? "Unpin" : "Pin"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive"
+                        onClick={() => deleteScratchNote(viewingNote.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               )}
-            </DialogContent>
-          </Dialog>
-        </TabsContent>
-
-        {/* TAB 3: POMODORO */}
-        <TabsContent value="pomodoro">
-          <PomodoroWidget />
-        </TabsContent>
-      </Tabs>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

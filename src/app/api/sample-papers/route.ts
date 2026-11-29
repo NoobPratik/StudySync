@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
+import { ensureActiveTerm } from "@/lib/terms";
 
 export async function GET(request: NextRequest) {
   const user = await getApiUser();
@@ -10,10 +11,12 @@ export async function GET(request: NextRequest) {
   }
 
   const subjectId = new URL(request.url).searchParams.get("subjectId");
+  const activeTerm = await ensureActiveTerm(user.id);
 
   const samplePapers = await prisma.samplePaper.findMany({
     where: {
       userId: user.id,
+      termId: activeTerm.id,
       ...(subjectId && subjectId !== "ALL" ? { subjectId } : {}),
     },
     select: {
@@ -80,9 +83,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const paper = await prisma.samplePaper.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         subjectId,
         title: title || "Previous Year Question Paper",
         fileName,

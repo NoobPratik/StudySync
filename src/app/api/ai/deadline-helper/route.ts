@@ -7,6 +7,7 @@ import {
   callAiChatStream,
   computeAiBudgets,
   formatMessagesForLog,
+  getStudentProfileContext,
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
@@ -26,6 +27,7 @@ export async function POST(request: NextRequest) {
     let useWebSearch = true;
     let stream = false;
     let think = true;
+    let includeProfileHeader = true;
     let uploadedText = "";
 
     const contentType = request.headers.get("content-type") || "";
@@ -37,6 +39,7 @@ export async function POST(request: NextRequest) {
       useWebSearch = fd.get("useWebSearch") !== "false";
       stream = fd.get("stream") === "true";
       think = fd.get("think") !== "false";
+      includeProfileHeader = fd.get("includeProfileHeader") !== "false";
       const file = fd.get("file");
       if (file instanceof File && file.size > 0) {
         const buf = Buffer.from(await file.arrayBuffer());
@@ -52,6 +55,7 @@ export async function POST(request: NextRequest) {
       useWebSearch = body.useWebSearch !== false;
       stream = body.stream === true;
       think = body.think !== false;
+      includeProfileHeader = body.includeProfileHeader !== false;
     }
 
     if (!deadlineId) {
@@ -99,7 +103,7 @@ export async function POST(request: NextRequest) {
     const cfg = await getUserAiConfig(user.id);
     const budgets = computeAiBudgets(cfg.contextWindow);
 
-    const [courseCtx, webResults] = await Promise.all([
+    const [courseCtx, webResults, studentProfile] = await Promise.all([
       buildCourseStudyContext({
         userId: user.id,
         query: effectiveQuestions || `${deadline.title} ${deadline.description || ""}`,
@@ -108,6 +112,7 @@ export async function POST(request: NextRequest) {
         strictQueryMatch: true,
       }),
       useWebSearch ? searchWebTool(searchQuery, 5) : Promise.resolve([]),
+      getStudentProfileContext(user.id),
     ]);
 
     const openedNotes = courseCtx.openedNotes;
@@ -142,6 +147,8 @@ export async function POST(request: NextRequest) {
       effectiveQuestions,
       context,
       webBlock,
+      studentProfileBlock: studentProfile.formattedBlock,
+      includeProfileHeader,
       think,
     });
 

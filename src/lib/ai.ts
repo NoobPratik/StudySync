@@ -8,6 +8,7 @@ import { expandCalendarEvents } from "./calendar-recurrence";
 import { resolveTimeZone } from "./timezone";
 import { extractTextFromBuffer } from "./document-parser";
 import { AI_PROMPTS } from "./ai-prompts";
+import { ensureActiveTerm } from "./terms";
 
 const UPLOAD_ROOT = path.resolve(
   process.cwd(),
@@ -174,8 +175,8 @@ export function computeAiBudgets(contextWindow = 32768): DynamicAiBudgets {
     flashcardNotesChars: clampNum(5500 * scale, 3000, 24000),
     mockExamNotesChars: clampNum(6000 * scale, 3500, 28000),
     mockExamSampleChars: clampNum(5500 * scale, 3500, 24000),
-    extractChunkChars: clampNum(6200 * Math.min(scale, 3.2), 4000, 20000),
-    extractMaxChunks: clampNum(14 / Math.min(scale, 2.5), 6, 20),
+    extractChunkChars: clampNum(5500 * Math.min(scale, 1.75), 4000, 9600),
+    extractMaxChunks: clampNum(8 / Math.min(scale, 1.5), 4, 10),
     whatsappChars: clampNum(12000 * Math.min(scale, 3.0), 7000, 36000),
     maxThinkingChars: clampNum(18000 * Math.min(scale, 2.5), 12000, 45000),
     outputScale: Math.min(2.0, Math.max(0.8, Math.sqrt(scale))),
@@ -601,7 +602,22 @@ export async function callAiChatStream(options: {
     : undefined;
   const effectiveMaxThinkingChars = options.maxThinkingChars
     ? Math.max(options.maxThinkingChars, budgets.maxThinkingChars)
-    : undefined;
+    : options.think === false
+      ? 4000
+      : undefined;
+
+  const preparedMessages: ChatMessageInput[] =
+    options.think === false && !isOllama
+      ? options.messages.map((m, idx) => {
+          if (idx !== options.messages.length - 1 || m.role !== "user") return m;
+          if (typeof m.content === "string") {
+            return m.content.includes("/no_think")
+              ? m
+              : { ...m, content: `${m.content}\n/no_think` };
+          }
+          return m;
+        })
+      : options.messages;
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -774,7 +790,7 @@ export async function callAiChatStream(options: {
 
   const bodyObj: Record<string, unknown> = {
     model: selectedModel,
-    messages: options.messages,
+    messages: preparedMessages,
     temperature: options.temperature ?? cfg.temperature,
     ...(options.topP !== undefined ? { top_p: options.topP } : {}),
     ...(options.presencePenalty !== undefined
@@ -1204,6 +1220,86 @@ function getWordSet(text: string): Set<string> {
   );
 }
 
+export interface StudentProfileContext {
+  name: string;
+  institution: string | null;
+  program: string | null;
+  branch: string | null;
+  year: string | null;
+  semester: string | null;
+  section: string | null;
+  rollNo: string | null;
+  usn: string | null;
+  customFields: Array<{ label: string; value: string }>;
+  summaryLine: string;
+  formattedBlock: string;
+}
+
+export async function getStudentProfileContext(
+  userId: string,
+): Promise<StudentProfileContext> {
+  const [user, profile] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true },
+    }),
+    prisma.profile.findUnique({ where: { userId } }),
+  ]);
+
+  let customFields: Array<{ label: string; value: string }> = [];
+  if (profile?.customFields) {
+    try {
+      const parsed = JSON.parse(profile.customFields);
+      if (Array.isArray(parsed)) {
+        customFields = parsed.filter(
+          (f) => f && typeof f.label === "string" && typeof f.value === "string" && f.value.trim(),
+        );
+      }
+    } catch {
+      customFields = [];
+    }
+  }
+
+  const name = user?.name || "Student";
+  const lines: string[] = [`Name: ${name}`];
+  if (profile?.usn) lines.push(`USN / Student ID: ${profile.usn}`);
+  if (profile?.rollNo) lines.push(`Roll Number: ${profile.rollNo}`);
+  if (profile?.section) lines.push(`Section / Batch: ${profile.section}`);
+  if (profile?.program) lines.push(`Program: ${profile.program}`);
+  if (profile?.branch) lines.push(`Branch / Department: ${profile.branch}`);
+  if (profile?.year) lines.push(`Year: ${profile.year}`);
+  if (profile?.semester) lines.push(`Semester: ${profile.semester}`);
+  if (profile?.institution) lines.push(`Institution: ${profile.institution}`);
+  for (const f of customFields) {
+    lines.push(`${f.label}: ${f.value}`);
+  }
+
+  const summaryParts = [
+    name,
+    profile?.program,
+    profile?.branch,
+    profile?.semester ? `Sem ${profile.semester}` : null,
+    profile?.section ? `Sec ${profile.section}` : null,
+    profile?.usn ? `USN ${profile.usn}` : null,
+    profile?.institution,
+  ].filter(Boolean);
+
+  return {
+    name,
+    institution: profile?.institution || null,
+    program: profile?.program || null,
+    branch: profile?.branch || null,
+    year: profile?.year || null,
+    semester: profile?.semester || null,
+    section: profile?.section || null,
+    rollNo: profile?.rollNo || null,
+    usn: profile?.usn || null,
+    customFields,
+    summaryLine: summaryParts.join(" | "),
+    formattedBlock: lines.join("\n"),
+  };
+}
+
 export async function buildSmartTutorContext(options: {
   userId: string;
   query: string;
@@ -1229,6 +1325,7 @@ export async function buildSmartTutorContext(options: {
   const now = new Date();
   const in7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const tokens = tokenizeQuery(query);
+  const activeTerm = await ensureActiveTerm(userId);
 
   const [user, profile, subjects, deadlines, rawEvents, allNotes, aiConfig] =
     await Promise.all([
@@ -1238,7 +1335,7 @@ export async function buildSmartTutorContext(options: {
       }),
       prisma.profile.findUnique({ where: { userId } }),
       prisma.subject.findMany({
-        where: { userId },
+        where: { userId, termId: activeTerm.id },
         include: {
           modules: {
             orderBy: { order: "asc" },
@@ -1247,14 +1344,16 @@ export async function buildSmartTutorContext(options: {
         },
       }),
       prisma.deadline.findMany({
-        where: { userId, status: { not: "COMPLETED" } },
+        where: { userId, termId: activeTerm.id, status: { not: "COMPLETED" } },
         include: { subject: { select: { name: true, code: true } } },
         orderBy: { dueAt: "asc" },
         take: 10,
       }),
-      prisma.calendarEvent.findMany({ where: { userId } }),
+      prisma.calendarEvent.findMany({
+        where: { userId, termId: activeTerm.id },
+      }),
       prisma.note.findMany({
-        where: { userId },
+        where: { userId, termId: activeTerm.id },
         include: {
           subject: { select: { id: true, name: true, code: true } },
         },
@@ -1922,9 +2021,10 @@ export async function buildCourseStudyContext(options: {
     strictQueryMatch = false,
   } = options;
 
+  const activeTerm = await ensureActiveTerm(userId);
   const [subjects, allNotes, aiConfig] = await Promise.all([
     prisma.subject.findMany({
-      where: { userId },
+      where: { userId, termId: activeTerm.id },
       include: {
         modules: {
           orderBy: { order: "asc" },
@@ -1934,7 +2034,7 @@ export async function buildCourseStudyContext(options: {
       orderBy: { createdAt: "asc" },
     }),
     prisma.note.findMany({
-      where: { userId },
+      where: { userId, termId: activeTerm.id },
       include: { subject: { select: { id: true, name: true, code: true } } },
       orderBy: { uploadedAt: "desc" },
     }),

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
-import { motion } from "framer-motion";
 import {
   format,
   startOfMonth,
@@ -36,13 +35,12 @@ import {
   Square,
   Zap,
 } from "lucide-react";
-import { StudyHeroEmblem } from "@/components/ui/study-emblem";
-import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
+import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { toast } from "sonner";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { StudioCheckbox, StudioSwitch, TimePickerInput } from "@/components/ui/studio-controls";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -926,75 +924,70 @@ export default function CalendarPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col sm:flex-row sm:items-end justify-between gap-4"
-      >
-        <div>
-          <StudyHeroEmblem icon={CalendarIcon} eyebrow="Weekly Schedule" accentColor="indigo" />
-          <h1 className="text-2xl sm:text-3xl font-bold">
+      <PageHeader
+        icon={CalendarIcon}
+        eyebrow="Weekly Schedule"
+        accentColor="indigo"
+        title={
+          <>
             Academic <span className="gradient-text">Calendar</span>
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Weekly recurring timetables, proportional daily timeline, holidays,
-            and exams
-          </p>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <AiLogsButton size="sm" variant="outline" className="h-10" />
-          {rawEvents.length > 0 && (
-            <Button
-              variant="outline"
-              onClick={() => openClearDialog()}
-              className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
-            >
-              <Trash2 className="h-4 w-4" />
-              Reset / Clear ({rawEvents.length})
-            </Button>
-          )}
-          {aiEnabled && (
+          </>
+        }
+        description="Weekly recurring timetables, proportional daily timeline, holidays, and exams"
+        secondaryAction={
+          aiEnabled ? (
             <Button variant="outline" onClick={() => setTtOpen(true)}>
               <Upload className="h-4 w-4 text-primary" />
               Import Timetable
             </Button>
-          )}
+          ) : undefined
+        }
+        primaryAction={
           <Button variant="glow" onClick={() => openNewDialog()}>
             <Plus className="h-4 w-4" />
             Add Event / Lecture
           </Button>
-        </div>
-      </motion.div>
+        }
+        overflowItems={
+          rawEvents.length > 0
+            ? [
+                {
+                  label: `Reset / Clear (${rawEvents.length})`,
+                  icon: Trash2,
+                  destructive: true,
+                  onClick: () => openClearDialog(),
+                },
+              ]
+            : []
+        }
+      />
 
-      {/* Unified Toolbar Strip (curved studio shell) */}
-      <div className="studio-shell p-3 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Cron-style Obsidian Calendar Command Bar */}
+      <div className="studio-shell px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex rounded-lg bg-muted p-1 gap-1">
+          <div className="inline-flex rounded-lg bg-black/30 border border-white/10 p-0.5 gap-0.5">
             {(["WEEK", "MONTH", "DAY"] as const).map((mode) => (
               <button
                 key={mode}
+                type="button"
                 onClick={() => setViewMode(mode)}
                 className={cn(
-                  "px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer",
+                  "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
                   viewMode === mode
-                    ? "bg-primary text-white shadow"
+                    ? "bg-primary text-white shadow-sm"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {mode === "WEEK"
-                  ? "Week Timetable"
-                  : mode === "MONTH"
-                    ? "Month"
-                    : "Day"}
+                {mode === "WEEK" ? "Week" : mode === "MONTH" ? "Month" : "Day"}
               </button>
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 ml-1">
+          <div className="flex items-center gap-1 ml-0.5">
             <Button
               variant="outline"
               size="sm"
+              className="h-8 text-xs border-white/10 bg-white/[0.02]"
               onClick={() => {
                 const today = new Date();
                 setAnchorDate(today);
@@ -1003,15 +996,27 @@ export default function CalendarPage() {
             >
               Today
             </Button>
-            <Button variant="outline" size="icon" onClick={() => stepRange(-1)}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => stepRange(-1)}
+            >
               <ChevronLeft className="h-4 w-4" />
             </Button>
-            <Button variant="outline" size="icon" onClick={() => stepRange(1)}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => stepRange(1)}
+            >
               <ChevronRight className="h-4 w-4" />
             </Button>
-            <span className="text-sm font-semibold ml-2">{headerTitle}</span>
+            <span className="text-sm font-semibold ml-1.5 tracking-tight">
+              {headerTitle}
+            </span>
             {nowDate && (
-              <span className="hidden xl:inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-mono text-rose-200 ml-2">
+              <span className="hidden xl:inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-mono tabular-nums text-rose-200 ml-2">
                 <span className="h-1.5 w-1.5 rounded-full bg-rose-400 animate-pulse" />
                 {format(nowDate, "h:mm a")} {tzLabel}
               </span>
@@ -1019,29 +1024,29 @@ export default function CalendarPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0">
           {viewMode === "WEEK" && (
             <>
-              <div className="inline-flex rounded-lg bg-muted p-0.5 border border-glass-border mr-1">
+              <div className="inline-flex rounded-lg bg-black/30 border border-white/10 p-0.5 mr-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setWeekLayout("GRID")}
                   className={cn(
-                    "px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-all",
+                    "px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
                     weekLayout === "GRID"
-                      ? "bg-primary text-white shadow"
+                      ? "bg-primary text-white"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  Time Grid
+                  Grid
                 </button>
                 <button
                   type="button"
                   onClick={() => setWeekLayout("LIST")}
                   className={cn(
-                    "px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-all",
+                    "px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
                     weekLayout === "LIST"
-                      ? "bg-primary text-white shadow"
+                      ? "bg-primary text-white"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -1053,22 +1058,23 @@ export default function CalendarPage() {
                 onClick={() =>
                   setWeekendPref(visibleWeekDays.length > 5 ? "HIDE" : "SHOW")
                 }
-                className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-glass-border text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer mr-1"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-white/10 bg-black/20 text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer mr-1 shrink-0"
                 title="Show or hide Saturday & Sunday columns"
               >
-                {visibleWeekDays.length > 5 ? "Mon–Sun (7d)" : "Mon–Fri (5d)"}
+                {visibleWeekDays.length > 5 ? "7d" : "5d"}
               </button>
             </>
           )}
           {EVENT_TYPES.map((t) => (
             <button
               key={t.value}
+              type="button"
               onClick={() => setFilterType(t.value)}
               className={cn(
-                "px-2.5 py-1 rounded-lg text-xs font-medium border transition-all cursor-pointer",
+                "px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap transition-colors cursor-pointer shrink-0",
                 filterType === t.value
-                  ? "bg-primary/20 border-primary/50 text-primary"
-                  : "border-glass-border text-muted-foreground hover:text-foreground",
+                  ? "bg-primary/20 border-primary/50 text-foreground"
+                  : "border-white/10 text-muted-foreground hover:text-foreground hover:bg-white/[0.04]",
               )}
             >
               {t.label}
@@ -1082,7 +1088,7 @@ export default function CalendarPage() {
         <>
           {/* Proportional Time-Grid on Desktop (md+) when GRID is active */}
           {weekLayout === "GRID" && (
-            <Card className="hidden md:block p-0 overflow-hidden border-glass-border/90">
+            <div className="studio-shell hidden md:block p-0 overflow-hidden">
               {/* Column Headers */}
               <div
                 className="grid border-b border-glass-border/70 bg-muted/35"
@@ -1464,7 +1470,7 @@ export default function CalendarPage() {
                   </div>
                 );
               })()}
-            </Card>
+            </div>
           )}
 
           {/* Clean Color-Coded Card Columns (Used on mobile OR when user toggles "Cards") */}
@@ -1484,10 +1490,10 @@ export default function CalendarPage() {
               const isSelected = isSameDay(day, selectedDate);
 
               return (
-                <Card
+                <div
                   key={day.toISOString()}
                   className={cn(
-                    "p-3.5 flex flex-col min-h-[240px]",
+                    "studio-shell p-3.5 flex flex-col min-h-[240px]",
                     isToday && "border-primary/60 glow-purple",
                     isSelected && !isToday && "border-accent/50",
                   )}
@@ -1621,7 +1627,7 @@ export default function CalendarPage() {
                       })
                     )}
                   </div>
-                </Card>
+                </div>
               );
             })}
           </div>
@@ -1631,8 +1637,8 @@ export default function CalendarPage() {
       {/* MONTH VIEW */}
       {viewMode === "MONTH" && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <Card className="lg:col-span-2">
-            <CardContent className="pt-0">
+          <div className="studio-shell lg:col-span-2 p-5 sm:p-6">
+            <div>
               {loading ? (
                 <div className="h-[460px] rounded-xl shimmer" />
               ) : (
@@ -1711,65 +1717,81 @@ export default function CalendarPage() {
                   </div>
                 </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </div>
 
           {/* Selected Day Agenda */}
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+          <div className="studio-shell overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.06] bg-white/[0.02] flex flex-row items-center justify-between gap-2">
               <div>
-                <CardTitle>{format(selectedDate, "EEEE")}</CardTitle>
-                <p className="text-xs text-muted-foreground mt-1">
-                  {format(selectedDate, "d MMMM yyyy")} •{" "}
+                <h3 className="text-sm font-semibold text-foreground">{format(selectedDate, "EEEE")}</h3>
+                <p className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">
+                  {format(selectedDate, "d MMMM yyyy")} ·{" "}
                   {selectedDayEvents.length} event(s)
                 </p>
               </div>
               <Button
                 size="sm"
                 variant="outline"
+                className="h-8 text-xs border-white/10"
                 onClick={() => openNewDialog(selectedDate)}
               >
                 <Plus className="h-3.5 w-3.5" /> Add
               </Button>
-            </CardHeader>
-            <CardContent className="space-y-3 max-h-[520px] overflow-y-auto">
+            </div>
+            <div className="max-h-[520px] overflow-y-auto">
               {selectedDayEvents.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-glass-border p-8 text-center space-y-3">
-                  <CalendarIcon className="h-8 w-8 text-muted-foreground mx-auto" />
-                  <p className="text-sm text-muted-foreground">
+                <div className="p-8 text-center space-y-2.5">
+                  <CalendarIcon className="h-7 w-7 text-muted-foreground/60 mx-auto" />
+                  <p className="text-xs text-muted-foreground">
                     No events scheduled for this day.
                   </p>
                 </div>
               ) : (
-                selectedDayEvents.map((ev) => (
-                  <div
-                    key={ev.occurrenceId || ev.id}
-                    className="rounded-xl border border-glass-border bg-muted/40 p-3.5 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5">
-                          <Badge
-                            style={{
-                              backgroundColor: `${ev.color || getEventTypeColor(ev.eventType)}25`,
-                              color:
-                                ev.color || getEventTypeColor(ev.eventType),
-                              borderColor: `${ev.color || getEventTypeColor(ev.eventType)}50`,
-                            }}
-                          >
-                            {ev.eventType}
-                          </Badge>
-                          {ev.isRecurring && (
-                            <Badge variant="outline" className="gap-1 text-[10px]">
-                              <Repeat className="h-2.5 w-2.5" /> Recurring
-                            </Badge>
-                          )}
+                <div className="divide-y divide-white/[0.06]">
+                  {selectedDayEvents.map((ev) => (
+                    <div
+                      key={ev.occurrenceId || ev.id}
+                      className="px-5 py-3 hover:bg-white/[0.025] transition-colors flex items-start justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span
+                          className="w-1 self-stretch rounded-full shrink-0 mt-0.5"
+                          style={{
+                            backgroundColor: ev.color || getEventTypeColor(ev.eventType),
+                          }}
+                        />
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+                              {ev.eventType}
+                            </span>
+                            {ev.isRecurring && (
+                              <span className="inline-flex items-center gap-1 text-[10px] text-accent">
+                                <Repeat className="h-2.5 w-2.5" /> Recurring
+                              </span>
+                            )}
+                          </div>
+                          <h4 className="font-medium text-foreground text-[13px] truncate">
+                            {ev.title}
+                          </h4>
+                          <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground tabular-nums flex-wrap">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="h-3 w-3" />
+                              {ev.allDay
+                                ? "All Day"
+                                : `${format(new Date(ev.startAt), "hh:mm a")} – ${format(new Date(ev.endAt), "hh:mm a")}`}
+                            </span>
+                            {ev.location && (
+                              <span className="inline-flex items-center gap-1 text-accent">
+                                <MapPin className="h-3 w-3" />
+                                {ev.location}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <h4 className="font-semibold text-foreground text-sm">
-                          {ev.title}
-                        </h4>
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-0.5 shrink-0">
                         <Button
                           variant="ghost"
                           size="icon"
@@ -1792,30 +1814,18 @@ export default function CalendarPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7 text-destructive hover:text-destructive"
+                          className="h-7 w-7 text-muted-foreground hover:text-rose-400"
                           onClick={() => handleDelete(ev.id)}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Clock className="h-3.5 w-3.5" />
-                      {ev.allDay
-                        ? "All Day"
-                        : `${format(new Date(ev.startAt), "hh:mm a")} – ${format(new Date(ev.endAt), "hh:mm a")}`}
-                    </div>
-                    {ev.location && (
-                      <div className="flex items-center gap-1.5 text-xs text-accent">
-                        <MapPin className="h-3.5 w-3.5" />
-                        {ev.location}
-                      </div>
-                    )}
-                  </div>
-                ))
+                  ))}
+                </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2201,8 +2211,8 @@ export default function CalendarPage() {
                 </div>
               )}
 
-              <div className="space-y-2 flex-1">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="space-y-2.5 flex-1">
+                <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
                   Day Rundown ({timedDayEvents.length})
                 </h4>
                 {timedDayEvents.length === 0 ? (
@@ -2210,31 +2220,31 @@ export default function CalendarPage() {
                     No timed sessions on this date.
                   </p>
                 ) : (
-                  <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                  <div className="rounded-xl border border-white/[0.08] bg-black/25 divide-y divide-white/[0.06] max-h-[420px] overflow-y-auto">
                     {timedDayEvents.map((ev) => {
                       const pal = getEventPalette(ev);
                       return (
                         <div
                           key={`side-${ev.occurrenceId || ev.id}`}
                           onClick={() => openEditSeries(ev.id)}
-                          className="rounded-xl border border-glass-border/70 bg-muted/35 p-3 hover:border-primary/40 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                          className="px-3.5 py-2.5 hover:bg-white/[0.03] transition-colors cursor-pointer flex items-center justify-between gap-2.5"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <span
-                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              className="h-2.5 w-1 rounded-full shrink-0"
                               style={{ backgroundColor: pal.border }}
                             />
                             <div className="min-w-0">
-                              <p className="text-xs font-semibold text-foreground truncate">
+                              <p className="text-xs font-medium text-foreground truncate">
                                 {ev.title}
                               </p>
-                              <p className="text-[11px] text-muted-foreground truncate">
+                              <p className="text-[11px] text-muted-foreground truncate tabular-nums">
                                 {formatCompactTimeRange(ev.startAt, ev.endAt)}
-                                {ev.location ? ` • ${ev.location}` : ""}
+                                {ev.location ? ` · ${ev.location}` : ""}
                               </p>
                             </div>
                           </div>
-                          <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                          <span className="text-[10px] font-mono uppercase text-muted-foreground shrink-0">
                             {ev.eventType}
                           </span>
                         </div>
@@ -2306,37 +2316,39 @@ export default function CalendarPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <input
-                id="ev-allday"
-                type="checkbox"
-                checked={allDay}
-                onChange={(e) => setAllDay(e.target.checked)}
-                className="rounded border-glass-border accent-primary"
-              />
-              <Label htmlFor="ev-allday" className="cursor-pointer">
+            <div
+              onClick={() => setAllDay(!allDay)}
+              className="flex items-center justify-between gap-3 rounded-xl border border-glass-border bg-white/[0.02] px-3.5 py-2.5 cursor-pointer"
+            >
+              <span className="text-xs font-medium text-foreground">
                 All-day event (e.g., college holiday)
-              </Label>
+              </span>
+              <div onClick={(e) => e.stopPropagation()}>
+                <StudioSwitch
+                  id="ev-allday"
+                  checked={allDay}
+                  onCheckedChange={setAllDay}
+                  ariaLabel="Toggle all-day event"
+                />
+              </div>
             </div>
 
             {!allDay && (
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="ev-start">Start Time</Label>
-                  <Input
+                  <TimePickerInput
                     id="ev-start"
-                    type="time"
                     value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
+                    onChange={setStartTime}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="ev-end">End Time</Label>
-                  <Input
+                  <TimePickerInput
                     id="ev-end"
-                    type="time"
                     value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
+                    onChange={setEndTime}
                   />
                 </div>
               </div>
@@ -2631,17 +2643,21 @@ export default function CalendarPage() {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer pt-1 border-t border-glass-border/50">
-                <input
-                  type="checkbox"
-                  checked={ttFastMode}
-                  onChange={(e) => setTtFastMode(e.target.checked)}
-                  className="rounded accent-primary cursor-pointer"
-                />
+              <div
+                onClick={() => setTtFastMode(!ttFastMode)}
+                className="flex items-center justify-between gap-3 pt-2 border-t border-glass-border/50 text-xs text-muted-foreground cursor-pointer"
+              >
                 <span>
                   Fast Mode (skip extended thinking tokens — recommended for dense timetables on 8GB local Ollama)
                 </span>
-              </label>
+                <div onClick={(e) => e.stopPropagation()}>
+                  <StudioSwitch
+                    checked={ttFastMode}
+                    onCheckedChange={setTtFastMode}
+                    ariaLabel="Toggle Fast Mode"
+                  />
+                </div>
+              </div>
             </div>
           </form>
 
@@ -2725,19 +2741,16 @@ export default function CalendarPage() {
                     {/* Top Row: Checkbox + Day Picker + Start/End Time + Tag + Remove */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="checkbox"
+                        <StudioCheckbox
                           checked={row.include}
-                          onChange={(e) =>
+                          onCheckedChange={(val) =>
                             setTtRows((prev) =>
                               prev.map((r, i) =>
-                                i === idx
-                                  ? { ...r, include: e.target.checked }
-                                  : r,
+                                i === idx ? { ...r, include: val } : r,
                               ),
                             )
                           }
-                          className="h-4 w-4 rounded accent-primary cursor-pointer shrink-0"
+                          ariaLabel={`Include ${row.title}`}
                         />
 
                         <Select
@@ -2750,7 +2763,7 @@ export default function CalendarPage() {
                             )
                           }
                         >
-                          <SelectTrigger className="h-8 w-[84px] text-xs font-semibold text-accent">
+                          <SelectTrigger className="h-9 w-[88px] text-xs font-semibold text-accent">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -2763,36 +2776,30 @@ export default function CalendarPage() {
                         </Select>
 
                         <div className="flex items-center gap-1.5">
-                          <Input
-                            type="time"
+                          <TimePickerInput
                             value={row.startTime}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setTtRows((prev) =>
                                 prev.map((r, i) =>
-                                  i === idx
-                                    ? { ...r, startTime: e.target.value }
-                                    : r,
+                                  i === idx ? { ...r, startTime: val } : r,
                                 ),
                               )
                             }
-                            className="h-8 w-[124px] text-xs px-2.5"
+                            className="w-[126px] [&_input]:h-9 [&_input]:text-xs"
                           />
                           <span className="text-xs text-muted-foreground">
                             to
                           </span>
-                          <Input
-                            type="time"
+                          <TimePickerInput
                             value={row.endTime}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setTtRows((prev) =>
                                 prev.map((r, i) =>
-                                  i === idx
-                                    ? { ...r, endTime: e.target.value }
-                                    : r,
+                                  i === idx ? { ...r, endTime: val } : r,
                                 ),
                               )
                             }
-                            className="h-8 w-[124px] text-xs px-2.5"
+                            className="w-[126px] [&_input]:h-9 [&_input]:text-xs"
                           />
                         </div>
                       </div>
@@ -3012,21 +3019,29 @@ export default function CalendarPage() {
                 {rawEvents.map((raw) => {
                   const checked = selectedClearIds.includes(raw.id);
                   return (
-                    <label
+                    <div
                       key={raw.id}
+                      onClick={() => {
+                        if (!checked) {
+                          setSelectedClearIds((prev) => [...prev, raw.id]);
+                        } else {
+                          setSelectedClearIds((prev) =>
+                            prev.filter((id) => id !== raw.id),
+                          );
+                        }
+                      }}
                       className={cn(
-                        "flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition-colors",
+                        "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors",
                         checked
                           ? "border-destructive/50 bg-destructive/10"
-                          : "border-glass-border/60 bg-muted/25",
+                          : "border-glass-border/60 bg-white/[0.02]",
                       )}
                     >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <StudioCheckbox
                           checked={checked}
-                          onChange={(e) => {
-                            if (e.target.checked) {
+                          onCheckedChange={(val) => {
+                            if (val) {
                               setSelectedClearIds((prev) => [...prev, raw.id]);
                             } else {
                               setSelectedClearIds((prev) =>
@@ -3034,7 +3049,7 @@ export default function CalendarPage() {
                               );
                             }
                           }}
-                          className="rounded accent-destructive cursor-pointer shrink-0"
+                          ariaLabel={`Select ${raw.title}`}
                         />
                         <span className="font-medium text-foreground truncate">
                           {raw.title}
@@ -3044,7 +3059,7 @@ export default function CalendarPage() {
                         {format(new Date(raw.startAt), "EEE HH:mm")} •{" "}
                         {raw.eventType}
                       </span>
-                    </label>
+                    </div>
                   );
                 })}
               </div>

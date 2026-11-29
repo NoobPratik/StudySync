@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
+import { ensureActiveTerm } from "@/lib/terms";
 
 const createDeadlineSchema = z.object({
   title: z.string().min(1, "Title is required").max(200),
@@ -35,9 +36,11 @@ export async function GET(request: NextRequest) {
   const type = searchParams.get("type");
   const subjectId = searchParams.get("subjectId");
 
+  const activeTerm = await ensureActiveTerm(user.id);
   const deadlines = await prisma.deadline.findMany({
     where: {
       userId: user.id,
+      termId: activeTerm.id,
       ...(status && status !== "ALL" ? { status } : {}),
       ...(type && type !== "ALL" ? { deadlineType: type } : {}),
       ...(subjectId && subjectId !== "ALL" ? { subjectId } : {}),
@@ -87,9 +90,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const activeTerm = await ensureActiveTerm(user.id);
     const deadline = await prisma.deadline.create({
       data: {
         userId: user.id,
+        termId: activeTerm.id,
         title: d.title.trim(),
         description: d.description?.trim() || null,
         questions: d.questions?.trim() || null,
