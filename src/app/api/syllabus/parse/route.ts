@@ -124,6 +124,7 @@ export async function POST(request: NextRequest) {
             jsonMode: true,
             think: false,
             logFeature: "syllabus_parse",
+            signal: request.signal,
             messages: [
               {
                 role: "system",
@@ -161,7 +162,14 @@ export async function POST(request: NextRequest) {
               });
             }
           }
-        } catch {
+        } catch (aiErr) {
+          if (request.signal.aborted) {
+            return NextResponse.json(
+              { error: "Syllabus parsing stopped" },
+              { status: 499 },
+            );
+          }
+          void aiErr;
           // Fall through cleanly to deterministic parser
         }
       }

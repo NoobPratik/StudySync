@@ -128,9 +128,11 @@ export default function ProgressPage() {
   const [syllabusImportMode, setSyllabusImportMode] = useState<"append" | "replace">("append");
   const [savingSyllabus, setSavingSyllabus] = useState(false);
 
-  // Inline topic rename
+  // Inline topic & module rename
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
   const [editingTopicName, setEditingTopicName] = useState("");
+  const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
+  const [editingModuleName, setEditingModuleName] = useState("");
 
   // Subject Modal
   const [subjectModal, setSubjectModal] = useState(false);
@@ -167,7 +169,7 @@ export default function ProgressPage() {
   const [planDebugMode, setPlanDebugMode] = useState(false);
   const [planModel, setPlanModel] = useState("");
   const planElapsed = useElapsedSeconds(planLoading);
-  const { upsertExternalTask } = useBackgroundAi();
+  const { upsertExternalTask, startAiTask } = useBackgroundAi();
 
   const syncSelectionDefaults = useCallback(
     (list: SubjectItem[], requestedSubjectId?: string | null) => {
@@ -183,9 +185,7 @@ export default function ProgressPage() {
         for (const s of list) {
           for (const m of s.modules) {
             if (next[m.id] === undefined) {
-              const allDone =
-                m.topics.length > 0 && m.topics.every((t) => t.isCompleted);
-              next[m.id] = !allDone;
+              next[m.id] = false;
             }
           }
         }
@@ -485,6 +485,34 @@ export default function ProgressPage() {
     }
   }
 
+  async function saveModuleRename(moduleId: string) {
+    const clean = editingModuleName.trim();
+    if (!clean) {
+      setEditingModuleId(null);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/modules/${moduleId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: clean }),
+      });
+      if (!res.ok) throw new Error();
+      setSubjects((prev) =>
+        prev.map((s) => ({
+          ...s,
+          modules: s.modules.map((m) =>
+            m.id === moduleId ? { ...m, name: clean } : m,
+          ),
+        })),
+      );
+      setEditingModuleId(null);
+      toast.success("Module renamed");
+    } catch {
+      toast.error("Failed to rename module");
+    }
+  }
+
   async function moveTopic(
     mod: ModuleItem,
     topicIndex: number,
@@ -682,11 +710,7 @@ export default function ProgressPage() {
 
   const activeAnyModExpanded = useMemo(() => {
     if (!activeSubject) return false;
-    return activeSubject.modules.some((m) => {
-      const allDone =
-        m.topics.length > 0 && m.topics.every((t) => t.isCompleted);
-      return expandedModules[m.id] ?? !allDone;
-    });
+    return activeSubject.modules.some((m) => expandedModules[m.id] ?? false);
   }, [activeSubject, expandedModules]);
 
   function toggleAllModulesForActive() {
@@ -728,38 +752,65 @@ export default function ProgressPage() {
       toast.error("Paste syllabus text or choose a syllabus file first");
       return;
     }
+
+    const targetSubjectId = activeSubject.id;
+    const targetSubjectName = activeSubject.name;
+    const capturedFile = syllabusFile;
+    const capturedText = syllabusText;
+    const useAiFlag = syllabusUseAi;
+
     setParsingSyllabus(true);
     try {
-      const fd = new FormData();
-      if (syllabusFile) fd.append("file", syllabusFile);
-      else fd.append("text", syllabusText);
-      fd.append("subjectName", activeSubject.name);
-      fd.append("useAi", String(syllabusUseAi));
+      await startAiTask({
+        feature: "syllabus_parse",
+        title: `Syllabus Parse: ${targetSubjectName}`,
+        subtitle: useAiFlag
+          ? "AI structuring syllabus modules in background..."
+          : "Extracting structured units...",
+        actionLabel: "Review Modules",
+        onOpenResult: (mods) => {
+          setActiveSubjectId(targetSubjectId);
+          setViewTab("syllabus");
+          if (Array.isArray(mods) && mods.length > 0) {
+            setParsedSyllabusMods(mods);
+            setSyllabusModalOpen(true);
+          }
+        },
+        run: async (signal) => {
+          const fd = new FormData();
+          if (capturedFile) fd.append("file", capturedFile);
+          else fd.append("text", capturedText);
+          fd.append("subjectName", targetSubjectName);
+          fd.append("useAi", String(useAiFlag));
 
-      const res = await fetch("/api/syllabus/parse", {
-        method: "POST",
-        body: fd,
+          const res = await fetch("/api/syllabus/parse", {
+            method: "POST",
+            body: fd,
+            signal,
+          });
+          const json = await res.json();
+          if (!res.ok) throw new Error(json.error || "Failed to parse syllabus");
+
+          const mods = (json.modules || []).map(
+            (m: { name: string; topics: string[] }) => ({
+              name: m.name,
+              topics: m.topics,
+              selected: true,
+            }),
+          );
+          if (mods.length === 0) {
+            toast.info(
+              "No structured modules found — try turning on AI parsing or adding Module headings.",
+            );
+          } else {
+            setParsedSyllabusMods(mods);
+            toast.success(
+              `Parsed ${mods.length} module(s) (${json.method === "ai" ? "AI structured" : "instant parser"})`,
+            );
+          }
+          return mods as Array<{ name: string; topics: string[]; selected: boolean }>;
+        },
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to parse syllabus");
-
-      const mods = (json.modules || []).map(
-        (m: { name: string; topics: string[] }) => ({
-          name: m.name,
-          topics: m.topics,
-          selected: true,
-        }),
-      );
-      if (mods.length === 0) {
-        toast.info("No structured modules found — try turning on AI parsing or adding Module headings.");
-      } else {
-        setParsedSyllabusMods(mods);
-        toast.success(
-          `Parsed ${mods.length} module(s) (${json.method === "ai" ? "AI structured" : "instant parser"})`,
-        );
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not parse syllabus");
     } finally {
       setParsingSyllabus(false);
     }
@@ -1232,16 +1283,66 @@ export default function ProgressPage() {
                     {activeSubject.modules.map((mod, mIdx) => (
                       <div key={mod.id} className="p-5 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                            <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30">
-                              Unit {mIdx + 1}
-                            </span>
-                            {mod.name}
-                          </h4>
+                          {editingModuleId === mod.id ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                saveModuleRename(mod.id);
+                              }}
+                              className="flex items-center gap-1.5 flex-1 max-w-lg"
+                            >
+                              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30 shrink-0">
+                                Unit {mIdx + 1}
+                              </span>
+                              <Input
+                                value={editingModuleName}
+                                onChange={(e) => setEditingModuleName(e.target.value)}
+                                className="h-7 text-xs flex-1"
+                                autoFocus
+                              />
+                              <Button
+                                type="submit"
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-emerald-400"
+                                title="Save module name"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-muted-foreground"
+                                onClick={() => setEditingModuleId(null)}
+                                title="Cancel"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </form>
+                          ) : (
+                            <h4 className="text-sm font-semibold text-foreground flex items-center gap-2 min-w-0">
+                              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30 shrink-0">
+                                Unit {mIdx + 1}
+                              </span>
+                              <span className="truncate">{mod.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingModuleId(mod.id);
+                                  setEditingModuleName(mod.name);
+                                }}
+                                className="text-muted-foreground hover:text-foreground cursor-pointer p-0.5 shrink-0"
+                                title="Rename module"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            </h4>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-7 px-2 text-[11px]"
+                            className="h-7 px-2 text-[11px] shrink-0"
                             onClick={() => setTopicTargetModuleId(mod.id)}
                           >
                             <Plus className="h-3 w-3" /> Add Topic
@@ -1264,7 +1365,7 @@ export default function ProgressPage() {
                     const modTotal = mod.topics.length;
                     const modDone = mod.topics.filter((t) => t.isCompleted).length;
                     const isModComplete = modTotal > 0 && modDone === modTotal;
-                    const modExpanded = expandedModules[mod.id] ?? !isModComplete;
+                    const modExpanded = expandedModules[mod.id] ?? false;
 
                     const visibleTopics = mod.topics
                       .map((topic, index) => ({ topic, index }))
@@ -1282,33 +1383,69 @@ export default function ProgressPage() {
                       <div key={mod.id} className="studio-shell overflow-hidden">
                         {/* Module Header */}
                         <div className="px-4 py-3 bg-white/[0.02] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedModules((p) => ({
-                                ...p,
-                                [mod.id]: !modExpanded,
-                              }))
-                            }
-                            className="flex items-center gap-2 text-left cursor-pointer min-w-0 flex-1"
-                          >
-                            {modExpanded ? (
-                              <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-                            )}
-                            <span
-                              className={cn(
-                                "text-sm font-semibold truncate",
-                                isModComplete && "text-emerald-400",
-                              )}
+                          {editingModuleId === mod.id ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                saveModuleRename(mod.id);
+                              }}
+                              className="flex items-center gap-1.5 flex-1 min-w-0"
                             >
-                              {mod.name}
-                            </span>
-                            <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground shrink-0">
-                              {modDone}/{modTotal}
-                            </span>
-                          </button>
+                              <Input
+                                value={editingModuleName}
+                                onChange={(e) => setEditingModuleName(e.target.value)}
+                                className="h-7 text-xs flex-1"
+                                autoFocus
+                              />
+                              <Button
+                                type="submit"
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-emerald-400"
+                                title="Save module name"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-muted-foreground"
+                                onClick={() => setEditingModuleId(null)}
+                                title="Cancel"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedModules((p) => ({
+                                  ...p,
+                                  [mod.id]: !modExpanded,
+                                }))
+                              }
+                              className="flex items-center gap-2 text-left cursor-pointer min-w-0 flex-1"
+                            >
+                              {modExpanded ? (
+                                <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                              )}
+                              <span
+                                className={cn(
+                                  "text-sm font-semibold truncate",
+                                  isModComplete && "text-emerald-400",
+                                )}
+                              >
+                                {mod.name}
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground shrink-0">
+                                {modDone}/{modTotal}
+                              </span>
+                            </button>
+                          )}
 
                           <div className="flex items-center gap-1 shrink-0">
                             {modTotal > 0 && (
@@ -1334,6 +1471,18 @@ export default function ProgressPage() {
                               onClick={() => setTopicTargetModuleId(mod.id)}
                             >
                               <Plus className="h-3 w-3" /> Topics
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                setEditingModuleId(mod.id);
+                                setEditingModuleName(mod.name);
+                              }}
+                              title="Rename module"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
                             </Button>
                             <Button
                               size="icon"
@@ -1631,7 +1780,12 @@ export default function ProgressPage() {
               </div>
             )}
 
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-muted-foreground">
+                {parsingSyllabus
+                  ? "Running in background dock — you can close this modal and review once finished."
+                  : "Runs in background so you can keep navigating while parsing."}
+              </span>
               <Button
                 type="button"
                 variant="glow"
@@ -1642,7 +1796,7 @@ export default function ProgressPage() {
                 {parsingSyllabus ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Parsing Syllabus...
+                    Parsing in Background...
                   </>
                 ) : (
                   <>

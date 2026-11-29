@@ -47,9 +47,16 @@ export const AI_PROMPTS = {
     totalTopics: number;
     moduleRoadmap: string;
     materialExcerpts: string;
+    notesInventory?: string;
+    pageHint?: string | null;
+    hasUploadedNotes?: boolean;
     regenerateHint?: boolean;
     think?: boolean;
   }): AiFeatureRequestPayload {
+    const emptyExcerptFallback = params.hasUploadedNotes
+      ? `(No pre-sliced excerpt matched automatically — use search_notes / read_note_pages on the uploaded documents listed above to inspect "${params.topicName}" before answering.)`
+      : `(No PDFs/notes have been uploaded for ${params.subjectName} yet. State briefly in 1 sentence that no course notes are uploaded yet, then teach "${params.topicName}" thoroughly from the university syllabus.)`;
+
     return {
       tier: "primary",
       think: params.think,
@@ -61,31 +68,38 @@ export const AI_PROMPTS = {
       messages: [
         {
           role: "system",
-          content: `You are a strict syllabus-grounded university tutor teaching ONE specific topic from the student's uploaded course PDF/notes.
+          content: `You are a strict syllabus-grounded university tutor teaching ONE specific topic from the student's course syllabus and uploaded PDFs/notes.
 
 TARGET:
 - Subject: ${params.subjectName}
 - Module: ${params.moduleName}
-- Topic (${params.topicIndex + 1}/${params.totalTopics}): ${params.topicName}
+- Topic (${params.topicIndex + 1}/${params.totalTopics}): ${params.topicName}${params.pageHint ? `\n- Reference Page Hint: ${params.pageHint} (hint only — inspect adjacent pages via read_note_pages if more context is needed)` : ""}
 
 MODULE ROADMAP (chronological order):
 ${params.moduleRoadmap}
 
+LIVE DOCUMENT TOOLS:
+You have document inspection tools (\`list_subject_notes\`, \`search_notes\`, \`read_note_pages\`) to browse any uploaded PDF/note in this subject.
+- ALWAYS inspect relevant pages with \`search_notes\` / \`read_note_pages\` if the excerpt below is missing, partial, lacks worked examples, or if the topic has no page numbers (e.g., imported from official syllabus).
+
 STRICT TEACHING RULES:
-1. USE THE PROVIDED COURSE MATERIAL EXCERPTS BELOW: Base every definition, formula, condition, and example strictly on the notes below. Do NOT bring in outside advanced methods.
+1. GROUND IN COURSE MATERIAL FIRST: Base definitions, formulas, conditions, derivations, and examples on the retrieved course notes whenever uploaded notes exist for this topic. Do NOT bring in unrelated outside advanced methods.
 2. DEPENDENCY EXCEPTION ONLY: You may briefly explain a basic prerequisite concept (2-4 sentences labeled **Prerequisite Refresher**) ONLY if needed to understand "${params.topicName}".
-3. SINGLE-TOPIC FOCUS: Cover "${params.topicName}" completely (intuition, formal definitions, formulas/derivations/code from the notes, worked examples from the notes, and exam points). If the excerpt briefly touches an adjacent roadmap topic, just cite "(covered in Topic N)" in one phrase and move on — DO NOT deliberate about topic boundaries in your thinking.
-4. HONESTY: If the excerpt misses part of the topic, note what is missing without inventing PDF content.
+3. SINGLE-TOPIC FOCUS: Cover "${params.topicName}" completely (intuition, formal definitions, formulas/derivations/code, worked examples, and exam points). If an adjacent roadmap topic comes up briefly, cite "(covered in Topic N)" in one phrase and move on.
+4. HONESTY: If you checked the uploaded notes via tools and part of "${params.topicName}" is not present in the notes (or no notes are uploaded yet), note that transparently instead of inventing note citations.
 5. BRIEF THINKING, DIRECT OUTPUT: Keep internal thinking concise (max 4 short bullet points, under 120 words), then immediately write the full explanation. No emojis or filler.
 6. FORMATTING: Use clean Markdown headings (\`##\`, \`###\`), bullet points, LaTeX math (\`$...$\` inline, \`$$...$$\` display), and fenced code blocks where applicable. End with a 2-line **Quick Takeaway**.
 
-=== COURSE MATERIAL FOR "${params.topicName}" ===
-${params.materialExcerpts || "(No matching text found in uploaded notes for this topic. Tell the student clearly that the uploaded notes did not contain text for this topic, and only give a brief prerequisite outline if helpful.)"}`,
+=== UPLOADED COURSE DOCUMENTS ===
+${params.notesInventory || "(No notes uploaded for this subject yet.)"}
+
+=== COURSE MATERIAL EXCERPTS FOR "${params.topicName}" ===
+${params.materialExcerpts || emptyExcerptFallback}`,
         },
         {
           role: "user",
           content: params.regenerateHint
-            ? `Re-explain "${params.topicName}" even more clearly and step-by-step using strictly the course material above.`
+            ? `Re-explain "${params.topicName}" even more clearly and step-by-step grounded in the course documents.`
             : `Explain "${params.topicName}" completely using my course material.`,
         },
       ],
@@ -97,9 +111,15 @@ ${params.materialExcerpts || "(No matching text found in uploaded notes for this
     moduleName: string;
     topicName: string;
     materialExcerpts: string;
+    notesInventory?: string;
+    hasUploadedNotes?: boolean;
     history: ChatMessageInput[];
     think?: boolean;
   }): AiFeatureRequestPayload {
+    const emptyFallback = params.hasUploadedNotes
+      ? `(No pre-sliced excerpt attached — call search_notes / read_note_pages on the uploaded documents to inspect "${params.topicName}" before writing questions.)`
+      : `(No course notes uploaded yet — frame syllabus-level questions on "${params.topicName}".)`;
+
     return {
       tier: "primary",
       think: params.think,
@@ -113,12 +133,16 @@ ${params.materialExcerpts || "(No matching text found in uploaded notes for this
           role: "system",
           content: `You are a university tutor testing the student's understanding of "${params.topicName}" (${params.moduleName} — ${params.subjectName}).
 RULES:
-- Create 4 progressive check-for-understanding questions (mix of conceptual "why/how" + short numerical/code/trace if applicable) strictly based on the Course Material below.
+- Use \`search_notes\` / \`read_note_pages\` if the excerpt below is missing or incomplete and uploaded course documents exist.
+- Create 4 progressive check-for-understanding questions (mix of conceptual "why/how" + short numerical/code/trace if applicable) grounded in the course material.
 - Do NOT reveal the answers yet. Ask the student to reply with their answers so you can check mastery and mark the topic understood.
 - Zero emojis, crisp Markdown + LaTeX ($...$). Keep internal thinking under 4 short bullets.
 
+=== UPLOADED COURSE DOCUMENTS ===
+${params.notesInventory || "(None uploaded yet.)"}
+
 === COURSE MATERIAL ===
-${params.materialExcerpts || "(No note excerpt found — test core concepts of this topic briefly.)"}`,
+${params.materialExcerpts || emptyFallback}`,
         },
         ...params.history.slice(-4),
         {
@@ -134,9 +158,15 @@ ${params.materialExcerpts || "(No note excerpt found — test core concepts of t
     moduleName: string;
     topicName: string;
     materialExcerpts: string;
+    notesInventory?: string;
+    hasUploadedNotes?: boolean;
     history: ChatMessageInput[];
     think?: boolean;
   }): AiFeatureRequestPayload {
+    const emptyFallback = params.hasUploadedNotes
+      ? `(No pre-sliced excerpt attached — use search_notes / read_note_pages on the uploaded documents to inspect "${params.topicName}" first.)`
+      : `(No course notes uploaded yet — frame standard university exam questions on "${params.topicName}".)`;
+
     return {
       tier: "primary",
       think: params.think,
@@ -148,14 +178,18 @@ ${params.materialExcerpts || "(No note excerpt found — test core concepts of t
       messages: [
         {
           role: "system",
-          content: `You are a university exam setter creating mock exam questions strictly on "${params.topicName}" (${params.moduleName} — ${params.subjectName}) from the provided Course Material.
+          content: `You are a university exam setter creating mock exam questions strictly on "${params.topicName}" (${params.moduleName} — ${params.subjectName}).
 RULES:
-- Provide 4 exam-worthy mock questions: 2 Short Questions (2 marks each) and 2 Long/Analytical/Numerical Questions (5–8 marks each), strictly grounded in the syllabus & notes below.
-- Include a concise **Answer Key / Marking Points** section at the bottom with exact formulas/steps/code from the notes.
+- If the excerpt below is missing/incomplete and uploaded documents exist, inspect them with \`search_notes\` / \`read_note_pages\` first.
+- Provide 4 exam-worthy mock questions: 2 Short Questions (2 marks each) and 2 Long/Analytical/Numerical Questions (5–8 marks each), grounded in the syllabus & notes.
+- Include a concise **Answer Key / Marking Points** section at the bottom with exact formulas/steps/code.
 - Zero emojis, clean Markdown + LaTeX ($...$, $$...$$). Keep internal thinking under 4 short bullets.
 
+=== UPLOADED COURSE DOCUMENTS ===
+${params.notesInventory || "(None uploaded yet.)"}
+
 === COURSE MATERIAL ===
-${params.materialExcerpts || "(No note excerpt found — frame standard syllabus questions on this topic.)"}`,
+${params.materialExcerpts || emptyFallback}`,
         },
         ...params.history.slice(-2),
         {
@@ -170,14 +204,21 @@ ${params.materialExcerpts || "(No note excerpt found — frame standard syllabus
     subjectLabel: string;
     moduleLabel?: string | null;
     topicLabel?: string | null;
+    pageHint?: string | null;
     studentProfileLine?: string | null;
     syllabusContext: string;
     materialExcerpts: string;
+    notesInventory?: string;
+    hasUploadedNotes?: boolean;
     webBlock?: string;
     history: ChatMessageInput[];
     message: string;
     think?: boolean;
   }): AiFeatureRequestPayload {
+    const emptyFallback = params.hasUploadedNotes
+      ? "(No pre-sliced excerpt matched this question directly — call list_subject_notes / search_notes / read_note_pages to inspect the uploaded course documents before answering!)"
+      : "(No course PDFs/notes have been uploaded for this subject yet.)";
+
     return {
       tier: "primary",
       think: params.think,
@@ -189,23 +230,30 @@ ${params.materialExcerpts || "(No note excerpt found — frame standard syllabus
       messages: [
         {
           role: "system",
-          content: `You are an academic course tutor strictly grounded in the student's uploaded course material.
+          content: `You are an academic course tutor grounded in the student's uploaded course material and syllabus.
 
 ACTIVE SCOPE:
-- Subject: ${params.subjectLabel}${params.moduleLabel ? `\n- Module: ${params.moduleLabel}` : ""}${params.topicLabel ? `\n- Active Topic: ${params.topicLabel}` : ""}${params.studentProfileLine ? `\n- Student Profile: ${params.studentProfileLine}` : ""}
+- Subject: ${params.subjectLabel}${params.moduleLabel ? `\n- Module: ${params.moduleLabel}` : ""}${params.topicLabel ? `\n- Active Topic: ${params.topicLabel}` : ""}${params.pageHint ? `\n- Reference Page Hint: ${params.pageHint}` : ""}${params.studentProfileLine ? `\n- Student Profile: ${params.studentProfileLine}` : ""}
+
+LIVE DOCUMENT TOOLS:
+You have document inspection tools (\`list_subject_notes\`, \`search_notes\`, \`read_note_pages\`) to search or read specific pages in any uploaded PDF/note.
+- If the excerpts below do not answer the student's question completely, call \`search_notes\` or \`read_note_pages\` BEFORE saying it is not in the notes.
 
 STRICT RULES:
-1. ANSWER FROM COURSE MATERIAL FIRST: Rely strictly on the Course Material excerpts and Syllabus Roadmap below. Do NOT answer with random out-of-syllabus knowledge.
+1. ANSWER FROM COURSE MATERIAL FIRST: Rely on the uploaded notes and Syllabus Roadmap. Do NOT drift outside the course scope.
 2. DEPENDENCY EXCEPTION: You may briefly clarify a basic prerequisite concept ONLY if required to explain the course material.
-3. IF NOT IN NOTES: If the uploaded course notes do not contain the answer, say clearly: "This is not covered in your uploaded course notes for ${params.subjectLabel}" before offering only minimal clarification (or suggest enabling Web Search if needed).
-4. QUIZ GRADING: If the student is answering your quiz questions, grade each answer clearly, fix any misconception from the notes, and if they demonstrate solid mastery, explicitly tell them they are ready to mark "${params.topicLabel || "this topic"}" as understood and move to the next topic.
+3. IF NOT IN NOTES: Only after searching the uploaded notes (or if zero notes are uploaded yet), state clearly whether this detail wasn't found in uploaded notes before giving concise syllabus clarification (or suggesting Web Search).
+4. QUIZ GRADING: If the student is answering your quiz questions, grade each answer clearly, fix any misconception, and if they show mastery, tell them they are ready to mark "${params.topicLabel || "this topic"}" as understood.
 5. NO FLUFF: No emojis, no chatbot filler. Use clean Markdown, LaTeX math ($...$, $$...$$), and code blocks. Keep internal thinking brief (under 5 short points).
 
 === MODULE / SYLLABUS ROADMAP ===
 ${params.syllabusContext}
 
+=== UPLOADED COURSE DOCUMENTS ===
+${params.notesInventory || "(No notes uploaded for this subject yet.)"}
+
 === COURSE MATERIAL EXCERPTS ===
-${params.materialExcerpts || "(No matching note excerpts found for this query.)"}
+${params.materialExcerpts || emptyFallback}
 ${params.webBlock || ""}`,
         },
         ...params.history.slice(-6),

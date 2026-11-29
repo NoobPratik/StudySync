@@ -9,6 +9,7 @@ import { resolveTimeZone } from "./timezone";
 import { extractTextFromBuffer } from "./document-parser";
 import { AI_PROMPTS } from "./ai-prompts";
 import { ensureActiveTerm } from "./terms";
+import type { AiToolCall, AiToolDefinition } from "./note-tools";
 
 const UPLOAD_ROOT = path.resolve(
   process.cwd(),
@@ -23,8 +24,11 @@ export type AiMessageContent =
   >;
 
 export interface ChatMessageInput {
-  role: "system" | "user" | "assistant";
-  content: AiMessageContent;
+  role: "system" | "user" | "assistant" | "tool";
+  content: AiMessageContent | null;
+  tool_calls?: AiToolCall[];
+  tool_call_id?: string;
+  name?: string;
 }
 
 /**
@@ -202,13 +206,22 @@ export async function getUserAiConfig(userId: string): Promise<AiConfigData> {
 export function formatMessagesForLog(messages: ChatMessageInput[]): string {
   return messages
     .map((m) => {
-      const text =
-        typeof m.content === "string"
+      const contentText = !m.content
+        ? ""
+        : typeof m.content === "string"
           ? m.content
           : m.content
             .map((p) => (p.type === "text" ? p.text : "[image]"))
             .join("\n");
-      return `=== ${m.role.toUpperCase()} ===\n${text}`;
+      const toolText =
+        m.tool_calls && m.tool_calls.length > 0
+          ? m.tool_calls
+            .map((tc) => `[tool_call: ${tc.function.name}(${tc.function.arguments})]`)
+            .join("\n")
+          : "";
+      const body = [contentText, toolText].filter(Boolean).join("\n");
+      const header = m.name ? `${m.role.toUpperCase()}:${m.name}` : m.role.toUpperCase();
+      return `=== ${header} ===\n${body}`;
     })
     .join("\n\n");
 }
@@ -290,6 +303,78 @@ function splitInlineThinkTags(raw: string): {
   };
 }
 
+function safeParseToolArgsObject(rawArgs: string): Record<string, unknown> {
+  try {
+    const parsed = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function toOllamaMessagesPayload(messages: ChatMessageInput[]) {
+  return messages.map((m) => {
+    const baseText = !m.content
+      ? ""
+      : typeof m.content === "string"
+        ? m.content
+        : m.content
+          .filter((p): p is { type: "text"; text: string } => p.type === "text")
+          .map((p) => p.text)
+          .join("\n");
+
+    const images =
+      Array.isArray(m.content)
+        ? m.content
+          .filter((p): p is { type: "image_url"; image_url: { url: string } } => p.type === "image_url")
+          .map((p) => p.image_url.url.replace(/^data:[^;]+;base64,/i, ""))
+        : [];
+
+    return {
+      role: m.role,
+      content: baseText,
+      ...(images.length > 0 ? { images } : {}),
+      ...(m.tool_calls && m.tool_calls.length > 0
+        ? {
+          tool_calls: m.tool_calls.map((tc) => ({
+            type: "function",
+            function: {
+              name: tc.function.name,
+              arguments: safeParseToolArgsObject(tc.function.arguments),
+            },
+          })),
+        }
+        : {}),
+      ...(m.name && m.role === "tool" ? { tool_name: m.name } : {}),
+    };
+  });
+}
+
+function normalizeNativeToolCalls(
+  rawCalls?: Array<{
+    id?: string;
+    function?: { name?: string; arguments?: unknown };
+  }>,
+  round = 0,
+): AiToolCall[] {
+  if (!Array.isArray(rawCalls) || rawCalls.length === 0) return [];
+  return rawCalls
+    .filter((tc) => tc.function?.name)
+    .map((tc, idx) => ({
+      id: tc.id || `call_${round}_${idx}`,
+      type: "function" as const,
+      function: {
+        name: tc.function!.name!,
+        arguments:
+          typeof tc.function!.arguments === "string"
+            ? tc.function!.arguments
+            : JSON.stringify(tc.function!.arguments || {}),
+      },
+    }));
+}
+
 export async function callAiChat(options: {
   userId: string;
   messages: ChatMessageInput[];
@@ -305,14 +390,15 @@ export async function callAiChat(options: {
   skipLog?: boolean;
   signal?: AbortSignal;
   allowWhenDisabled?: boolean;
+  tools?: AiToolDefinition[];
+  onToolCall?: (
+    name: string,
+    argsJson: string,
+  ) => Promise<{ resultJson: string; summary?: string }>;
+  maxToolRounds?: number;
 }): Promise<{ content: string; thinking: string; model: string }> {
   const startedAt = Date.now();
   const cfg = await getUserAiConfig(options.userId);
-  if (!cfg.aiEnabled) {
-    throw new Error(
-      "AI features are turned off in Settings. Enable AI to run AI tools.",
-    );
-  }
   if (!cfg.aiEnabled && !options.allowWhenDisabled) {
     throw new Error(
       "AI features are turned off in Settings. Enable AI to run AI tools.",
@@ -354,182 +440,257 @@ export async function callAiChat(options: {
   };
 
   try {
-    // Use Ollama native /api/chat when think is explicitly set (true or false)
-    // so Qwen 3.5 respects think:false reliably and exposes message.thinking when think:true
-    if (isOllama && options.think !== undefined) {
-      const ollamaRoot = cfg.baseUrl.replace(/\/v1\/?$/i, "");
-      const ollamaEndpoint = `${ollamaRoot}/api/chat`;
-      const ollamaMessages = options.messages.map((m) => {
-        if (typeof m.content === "string") {
-          return { role: m.role, content: m.content };
-        }
-        const textParts: string[] = [];
-        for (const part of m.content) {
-          if (part.type === "text") textParts.push(part.text);
-        }
-        return { role: m.role, content: textParts.join("\n") };
-      });
+    let currentMessages = [...options.messages];
+    let toolsAllowed = Boolean(options.tools?.length && options.onToolCall);
+    const maxRounds = toolsAllowed ? (options.maxToolRounds ?? 4) : 0;
+    let combinedThinking = "";
+    let combinedContent = "";
+    let resolvedModel = selectedModel;
 
-      const nativeBody = JSON.stringify({
-        model: selectedModel,
-        messages: ollamaMessages,
-        stream: false,
-        think: options.think,
-        ...(options.jsonMode ? { format: "json" } : {}),
-        options: {
+    for (let round = 0; round <= maxRounds; round++) {
+      const offerTools = toolsAllowed && round < maxRounds;
+      let roundHandled = false;
+      let roundToolCalls: AiToolCall[] = [];
+      let roundContent = "";
+
+      // Use Ollama native /api/chat when think is explicitly set (true or false)
+      // so Qwen 3.5 respects think:false reliably and exposes message.thinking when think:true
+      if (isOllama && options.think !== undefined) {
+        const ollamaRoot = cfg.baseUrl.replace(/\/v1\/?$/i, "");
+        const ollamaEndpoint = `${ollamaRoot}/api/chat`;
+        const nativeBody = JSON.stringify({
+          model: selectedModel,
+          messages: toOllamaMessagesPayload(currentMessages),
+          stream: false,
+          think: options.think,
+          ...(offerTools ? { tools: options.tools } : {}),
+          ...(options.jsonMode ? { format: "json" } : {}),
+          options: {
+            temperature: options.temperature ?? cfg.temperature,
+            ...(options.topP !== undefined ? { top_p: options.topP } : {}),
+            ...(options.repeatPenalty !== undefined
+              ? { repeat_penalty: options.repeatPenalty }
+              : {}),
+            ...(options.presencePenalty !== undefined
+              ? { presence_penalty: options.presencePenalty }
+              : {}),
+            ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
+          },
+        });
+
+        try {
+          const nativeRes = await postAiHttpStream({
+            url: ollamaEndpoint,
+            headers: { "Content-Type": "application/json" },
+            body: nativeBody,
+            timeoutMs,
+            signal: options.signal,
+          });
+          const nativeText = await readIncomingText(nativeRes.stream);
+          if (nativeRes.statusCode >= 200 && nativeRes.statusCode < 300) {
+            const parsed = JSON.parse(nativeText) as {
+              model?: string;
+              message?: {
+                content?: string;
+                thinking?: string;
+                tool_calls?: Array<{
+                  id?: string;
+                  function?: { name?: string; arguments?: unknown };
+                }>;
+              };
+            };
+            resolvedModel = parsed.model || selectedModel;
+            const rawMsg = parsed.message?.content?.trim() || "";
+            const { cleanContent, extractedThinking } = splitInlineThinkTags(rawMsg);
+            const roundThinking = [parsed.message?.thinking?.trim(), extractedThinking]
+              .filter(Boolean)
+              .join("\n\n");
+            if (roundThinking) {
+              combinedThinking = [combinedThinking, roundThinking]
+                .filter(Boolean)
+                .join("\n\n");
+            }
+            roundContent = cleanContent || rawMsg;
+            roundToolCalls = normalizeNativeToolCalls(parsed.message?.tool_calls, round);
+            if (roundContent || roundToolCalls.length > 0) {
+              roundHandled = true;
+            }
+          }
+        } catch {
+          // Fall through to OpenAI-compatible endpoint
+        }
+      }
+
+      if (!roundHandled) {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.apiKey || "ollama"}`,
+        };
+
+        const bodyObj: Record<string, unknown> = {
+          model: selectedModel,
+          messages: currentMessages,
           temperature: options.temperature ?? cfg.temperature,
           ...(options.topP !== undefined ? { top_p: options.topP } : {}),
-          ...(options.repeatPenalty !== undefined
-            ? { repeat_penalty: options.repeatPenalty }
-            : {}),
           ...(options.presencePenalty !== undefined
             ? { presence_penalty: options.presencePenalty }
             : {}),
-          ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
-        },
-      });
+          ...(isOllama && options.repeatPenalty !== undefined
+            ? { repeat_penalty: options.repeatPenalty }
+            : {}),
+          ...(options.think === false
+            ? {
+              reasoning_effort: "none",
+              chat_template_kwargs: { enable_thinking: false },
+            }
+            : {}),
+          ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
+          ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+          ...(offerTools ? { tools: options.tools, tool_choice: "auto" } : {}),
+        };
 
-      try {
-        const nativeRes = await postAiHttpStream({
-          url: ollamaEndpoint,
-          headers: { "Content-Type": "application/json" },
-          body: nativeBody,
-          timeoutMs,
-          signal: options.signal,
-        });
-        const nativeText = await readIncomingText(nativeRes.stream);
-        if (nativeRes.statusCode >= 200 && nativeRes.statusCode < 300) {
-          const parsed = JSON.parse(nativeText) as {
-            model?: string;
-            message?: { content?: string; thinking?: string };
-          };
-          const rawMsg = parsed.message?.content?.trim() || "";
-          const { cleanContent, extractedThinking } = splitInlineThinkTags(rawMsg);
-          const thinking = [parsed.message?.thinking?.trim(), extractedThinking]
+        let httpRes: Awaited<ReturnType<typeof postAiHttpStream>>;
+        try {
+          httpRes = await postAiHttpStream({
+            url: endpoint,
+            headers,
+            body: JSON.stringify(bodyObj),
+            timeoutMs,
+            signal: options.signal,
+          });
+        } catch (err) {
+          if (options.signal?.aborted) {
+            throw new Error("Request stopped by user");
+          }
+          const msg = err instanceof Error ? err.message : "Network error";
+          throw new Error(
+            `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure your AI server is running.`,
+          );
+        }
+
+        let resText = await readIncomingText(httpRes.stream);
+
+        if (httpRes.statusCode === 400) {
+          if (offerTools && /tool/i.test(resText)) {
+            toolsAllowed = false;
+          }
+          delete bodyObj.tools;
+          delete bodyObj.tool_choice;
+          delete bodyObj.response_format;
+          delete bodyObj.repeat_penalty;
+          delete bodyObj.presence_penalty;
+          delete bodyObj.reasoning_effort;
+          delete bodyObj.chat_template_kwargs;
+          httpRes = await postAiHttpStream({
+            url: endpoint,
+            headers,
+            body: JSON.stringify(bodyObj),
+            timeoutMs,
+            signal: options.signal,
+          });
+          resText = await readIncomingText(httpRes.stream);
+        }
+
+        if (httpRes.statusCode < 200 || httpRes.statusCode >= 300) {
+          throw new Error(
+            `AI provider returned HTTP ${httpRes.statusCode}: ${resText.slice(0, 240) || httpRes.statusMessage}`,
+          );
+        }
+
+        const data = JSON.parse(resText) as {
+          choices?: Array<{
+            message?: {
+              content?: string | null;
+              reasoning?: string;
+              reasoning_content?: string;
+              thinking?: string;
+              tool_calls?: Array<{
+                id?: string;
+                function?: { name?: string; arguments?: unknown };
+              }>;
+            };
+          }>;
+          model?: string;
+        };
+        resolvedModel = data.model || selectedModel;
+        const msgObj = data.choices?.[0]?.message;
+        const rawContent = msgObj?.content?.trim() || "";
+        const { cleanContent, extractedThinking } = splitInlineThinkTags(rawContent);
+        const roundThinking = [
+          msgObj?.reasoning?.trim(),
+          msgObj?.reasoning_content?.trim(),
+          msgObj?.thinking?.trim(),
+          extractedThinking,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        if (roundThinking) {
+          combinedThinking = [combinedThinking, roundThinking]
             .filter(Boolean)
             .join("\n\n");
-          const finalContent = cleanContent || rawMsg;
-          if (finalContent) {
-            const finalModel = parsed.model || selectedModel;
-            await saveLog({
-              status: "SUCCESS",
-              model: finalModel,
-              thinking,
-              rawOutput: finalContent,
-            });
-            return { content: finalContent, thinking, model: finalModel };
+        }
+        roundContent = cleanContent || rawContent;
+        roundToolCalls = normalizeNativeToolCalls(msgObj?.tool_calls, round);
+      }
+
+      if (roundToolCalls.length > 0 && offerTools && options.onToolCall) {
+        currentMessages.push({
+          role: "assistant",
+          content: roundContent || null,
+          tool_calls: roundToolCalls,
+        });
+        for (const tc of roundToolCalls) {
+          const exec = await options.onToolCall(tc.function.name, tc.function.arguments);
+          if (exec.summary) {
+            combinedThinking = [combinedThinking, exec.summary]
+              .filter(Boolean)
+              .join("\n");
           }
+          currentMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: exec.resultJson,
+          });
         }
-      } catch {
-        // Fall through to OpenAI-compatible endpoint
-      }
-    }
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${cfg.apiKey || "ollama"}`,
-    };
-
-    const bodyObj: Record<string, unknown> = {
-      model: selectedModel,
-      messages: options.messages,
-      temperature: options.temperature ?? cfg.temperature,
-      ...(options.topP !== undefined ? { top_p: options.topP } : {}),
-      ...(options.presencePenalty !== undefined
-        ? { presence_penalty: options.presencePenalty }
-        : {}),
-      ...(isOllama && options.repeatPenalty !== undefined
-        ? { repeat_penalty: options.repeatPenalty }
-        : {}),
-      ...(options.think === false
-        ? {
-          reasoning_effort: "none",
-          chat_template_kwargs: { enable_thinking: false },
+        if (roundContent) {
+          combinedContent = [combinedContent, roundContent].filter(Boolean).join("\n\n");
         }
-        : {}),
-      ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
-      ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
-    };
-
-    let httpRes: Awaited<ReturnType<typeof postAiHttpStream>>;
-    try {
-      httpRes = await postAiHttpStream({
-        url: endpoint,
-        headers,
-        body: JSON.stringify(bodyObj),
-        timeoutMs,
-        signal: options.signal,
-      });
-    } catch (err) {
-      if (options.signal?.aborted) {
-        throw new Error("Request stopped by user");
+        continue;
       }
-      const msg = err instanceof Error ? err.message : "Network error";
-      throw new Error(
-        `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure your AI server is running.`,
-      );
+
+      if (!roundContent && round > 0 && round < maxRounds) {
+        toolsAllowed = false;
+        currentMessages = [
+          ...currentMessages,
+          {
+            role: "user",
+            content:
+              "Provide your complete final answer for the student now using the retrieved notes (do not call any more tools).",
+          },
+        ];
+        continue;
+      }
+
+      if (roundContent) {
+        combinedContent = [combinedContent, roundContent].filter(Boolean).join("\n\n");
+      }
+      break;
     }
 
-    let resText = await readIncomingText(httpRes.stream);
-
-    if (httpRes.statusCode === 400) {
-      delete bodyObj.response_format;
-      delete bodyObj.repeat_penalty;
-      delete bodyObj.presence_penalty;
-      delete bodyObj.reasoning_effort;
-      delete bodyObj.chat_template_kwargs;
-      httpRes = await postAiHttpStream({
-        url: endpoint,
-        headers,
-        body: JSON.stringify(bodyObj),
-        timeoutMs,
-        signal: options.signal,
-      });
-      resText = await readIncomingText(httpRes.stream);
-    }
-
-    if (httpRes.statusCode < 200 || httpRes.statusCode >= 300) {
-      throw new Error(
-        `AI provider returned HTTP ${httpRes.statusCode}: ${resText.slice(0, 240) || httpRes.statusMessage}`,
-      );
-    }
-
-    const data = JSON.parse(resText) as {
-      choices?: Array<{
-        message?: {
-          content?: string;
-          reasoning?: string;
-          reasoning_content?: string;
-          thinking?: string;
-        };
-      }>;
-      model?: string;
-    };
-    const msgObj = data.choices?.[0]?.message;
-    const rawContent = msgObj?.content?.trim() || "";
-    const { cleanContent, extractedThinking } = splitInlineThinkTags(rawContent);
-    const thinking = [
-      msgObj?.reasoning?.trim(),
-      msgObj?.reasoning_content?.trim(),
-      msgObj?.thinking?.trim(),
-      extractedThinking,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const content = cleanContent || rawContent;
-    if (!content) {
+    const finalText = combinedContent.trim();
+    if (!finalText) {
       throw new Error("AI provider returned an empty response.");
     }
 
-    const finalModel = data.model || selectedModel;
     await saveLog({
       status: "SUCCESS",
-      model: finalModel,
-      thinking,
-      rawOutput: content,
+      model: resolvedModel,
+      thinking: combinedThinking,
+      rawOutput: finalText,
     });
 
-    return { content, thinking, model: finalModel };
+    return { content: finalText, thinking: combinedThinking, model: resolvedModel };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : "AI request failed";
     await saveLog({
@@ -556,6 +717,12 @@ export async function callAiChatStream(options: {
   logFeature?: string;
   skipLog?: boolean;
   signal?: AbortSignal;
+  tools?: AiToolDefinition[];
+  onToolCall?: (
+    name: string,
+    argsJson: string,
+  ) => Promise<{ resultJson: string; summary?: string }>;
+  maxToolRounds?: number;
   onToken: (token: string) => void;
   onThinking?: (thinkingToken: string) => void;
 }): Promise<{ content: string; thinking: string; model: string }> {
@@ -651,387 +818,478 @@ export async function callAiChatStream(options: {
     return null;
   };
 
-  // When Ollama + think=false (Fast Mode), use Ollama's native /api/chat endpoint
-  // because /v1/chat/completions ignores "/no_think" on Qwen 3.5 whereas native think:false works reliably.
-  if (isOllama && options.think === false) {
-    const ollamaRoot = cfg.baseUrl.replace(/\/v1\/?$/i, "");
-    const ollamaEndpoint = `${ollamaRoot}/api/chat`;
-    const ollamaMessages = options.messages.map((m) => {
-      if (typeof m.content === "string") {
-        return { role: m.role, content: m.content };
-      }
-      const textParts: string[] = [];
-      const images: string[] = [];
-      for (const part of m.content) {
-        if (part.type === "text") textParts.push(part.text);
-        else if (part.type === "image_url") {
-          const b64 = part.image_url.url.replace(/^data:[^;]+;base64,/i, "");
-          images.push(b64);
-        }
-      }
-      return {
-        role: m.role,
-        content: textParts.join("\n"),
-        ...(images.length > 0 ? { images } : {}),
-      };
-    });
+  let currentMessages = [...preparedMessages];
+  let toolsAllowed = Boolean(options.tools?.length && options.onToolCall);
+  const maxToolRounds = toolsAllowed ? (options.maxToolRounds ?? 4) : 0;
+  let fullContent = "";
+  let fullThinking = "";
+  let resolvedModel = selectedModel;
 
-    const nativeBody = JSON.stringify({
-      model: selectedModel,
-      messages: ollamaMessages,
-      stream: true,
-      think: false,
-      ...(options.jsonMode ? { format: "json" } : {}),
-      options: {
+  for (let round = 0; round <= maxToolRounds; round++) {
+    const offerTools = toolsAllowed && round < maxToolRounds;
+    let roundContent = "";
+    let roundThinking = "";
+    let roundToolCalls: AiToolCall[] = [];
+    let roundHandled = false;
+
+    // When Ollama + think=false (Fast Mode), use Ollama's native /api/chat endpoint
+    // because /v1/chat/completions ignores "/no_think" on Qwen 3.5 whereas native think:false works reliably.
+    if (isOllama && options.think === false) {
+      const ollamaRoot = cfg.baseUrl.replace(/\/v1\/?$/i, "");
+      const ollamaEndpoint = `${ollamaRoot}/api/chat`;
+      const nativeBody = JSON.stringify({
+        model: selectedModel,
+        messages: toOllamaMessagesPayload(currentMessages),
+        stream: true,
+        think: false,
+        ...(offerTools ? { tools: options.tools } : {}),
+        ...(options.jsonMode ? { format: "json" } : {}),
+        options: {
+          temperature: options.temperature ?? cfg.temperature,
+          ...(options.topP !== undefined ? { top_p: options.topP } : {}),
+          ...(options.repeatPenalty !== undefined
+            ? { repeat_penalty: options.repeatPenalty }
+            : {}),
+          ...(options.presencePenalty !== undefined
+            ? { presence_penalty: options.presencePenalty }
+            : {}),
+          ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
+        },
+      });
+
+      let nativeRes: Awaited<ReturnType<typeof postAiHttpStream>> | null = null;
+      try {
+        nativeRes = await postAiHttpStream({
+          url: ollamaEndpoint,
+          headers: { "Content-Type": "application/json" },
+          body: nativeBody,
+          timeoutMs,
+          signal: options.signal,
+        });
+      } catch {
+        nativeRes = null;
+      }
+
+      if (nativeRes && nativeRes.statusCode >= 200 && nativeRes.statusCode < 300) {
+        let nBuf = "";
+        const nativeCalls: AiToolCall[] = [];
+
+        nativeRes.stream.setTimeout(timeoutMs, () => {
+          nativeRes?.stream.destroy(
+            new Error(`AI stream idle timeout after ${Math.round(timeoutMs / 1000)}s`),
+          );
+        });
+
+        const parseNativeLine = (line: string) => {
+          const clean = line.trim();
+          if (!clean) return;
+          try {
+            const chunk = JSON.parse(clean) as {
+              model?: string;
+              error?: string;
+              message?: {
+                content?: string;
+                thinking?: string;
+                tool_calls?: Array<{
+                  id?: string;
+                  function?: { name?: string; arguments?: unknown };
+                }>;
+              };
+            };
+            if (chunk.error) throw new Error(chunk.error);
+            if (chunk.model) resolvedModel = chunk.model;
+            if (chunk.message?.thinking) {
+              roundThinking += chunk.message.thinking;
+              fullThinking += chunk.message.thinking;
+              options.onThinking?.(chunk.message.thinking);
+            }
+            if (chunk.message?.tool_calls && chunk.message.tool_calls.length > 0) {
+              nativeCalls.push(
+                ...normalizeNativeToolCalls(chunk.message.tool_calls, round),
+              );
+            }
+            if (chunk.message?.content) {
+              roundContent += chunk.message.content;
+              options.onToken(chunk.message.content);
+            }
+          } catch (err) {
+            if (err instanceof Error && !err.message.includes("JSON")) throw err;
+          }
+        };
+
+        const onNativeAbort = () => {
+          nativeRes?.stream.destroy(new Error("Request stopped by user"));
+        };
+        options.signal?.addEventListener("abort", onNativeAbort, { once: true });
+
+        try {
+          for await (const chunk of nativeRes.stream) {
+            nBuf += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+            const lines = nBuf.split(/\r?\n/);
+            nBuf = lines.pop() || "";
+            for (const l of lines) parseNativeLine(l);
+          }
+          if (nBuf.trim()) parseNativeLine(nBuf);
+        } catch (err) {
+          if (options.signal?.aborted) {
+            await saveStreamLog({
+              status: "STOPPED",
+              model: resolvedModel,
+              thinking: fullThinking.trim(),
+              rawOutput: (fullContent + roundContent).trim() || undefined,
+              errorMessage: "Stopped by user",
+            });
+            throw new Error("Request stopped by user");
+          }
+          throw err;
+        } finally {
+          options.signal?.removeEventListener("abort", onNativeAbort);
+        }
+
+        if (roundContent.trim() || nativeCalls.length > 0) {
+          roundToolCalls = nativeCalls;
+          roundHandled = true;
+        }
+      } else if (nativeRes) {
+        await readIncomingText(nativeRes.stream).catch(() => "");
+      }
+    }
+
+    if (!roundHandled) {
+      const bodyObj: Record<string, unknown> = {
+        model: selectedModel,
+        messages: currentMessages,
         temperature: options.temperature ?? cfg.temperature,
         ...(options.topP !== undefined ? { top_p: options.topP } : {}),
-        ...(options.repeatPenalty !== undefined
-          ? { repeat_penalty: options.repeatPenalty }
-          : {}),
         ...(options.presencePenalty !== undefined
           ? { presence_penalty: options.presencePenalty }
           : {}),
-        ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
-      },
-    });
-
-    let nativeRes: Awaited<ReturnType<typeof postAiHttpStream>> | null = null;
-    try {
-      nativeRes = await postAiHttpStream({
-        url: ollamaEndpoint,
-        headers: { "Content-Type": "application/json" },
-        body: nativeBody,
-        timeoutMs,
-        signal: options.signal,
-      });
-    } catch {
-      nativeRes = null;
-    }
-
-    if (nativeRes && nativeRes.statusCode >= 200 && nativeRes.statusCode < 300) {
-      let nBuf = "";
-      let nContent = "";
-      let nThinking = "";
-      let nModel = selectedModel;
-
-      nativeRes.stream.setTimeout(timeoutMs, () => {
-        nativeRes?.stream.destroy(
-          new Error(`AI stream idle timeout after ${Math.round(timeoutMs / 1000)}s`),
-        );
-      });
-
-      const parseNativeLine = (line: string) => {
-        const clean = line.trim();
-        if (!clean) return;
-        try {
-          const chunk = JSON.parse(clean) as {
-            model?: string;
-            error?: string;
-            message?: { content?: string; thinking?: string };
-          };
-          if (chunk.error) throw new Error(chunk.error);
-          if (chunk.model) nModel = chunk.model;
-          if (chunk.message?.thinking) {
-            nThinking += chunk.message.thinking;
-            options.onThinking?.(chunk.message.thinking);
+        ...(isOllama && options.repeatPenalty !== undefined
+          ? { repeat_penalty: options.repeatPenalty }
+          : {}),
+        ...(options.think === false
+          ? {
+            reasoning_effort: "none",
+            chat_template_kwargs: { enable_thinking: false },
           }
-          if (chunk.message?.content) {
-            nContent += chunk.message.content;
-            options.onToken(chunk.message.content);
-          }
-        } catch (err) {
-          if (err instanceof Error && !err.message.includes("JSON")) throw err;
-        }
+          : {}),
+        stream: true,
+        ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
+        ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+        ...(offerTools ? { tools: options.tools, tool_choice: "auto" } : {}),
       };
 
-      const onNativeAbort = () => {
-        nativeRes?.stream.destroy(new Error("Request stopped by user"));
-      };
-      options.signal?.addEventListener("abort", onNativeAbort, { once: true });
-
+      let httpRes: Awaited<ReturnType<typeof postAiHttpStream>>;
       try {
-        for await (const chunk of nativeRes.stream) {
-          nBuf += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-          const lines = nBuf.split(/\r?\n/);
-          nBuf = lines.pop() || "";
-          for (const l of lines) parseNativeLine(l);
-        }
-        if (nBuf.trim()) parseNativeLine(nBuf);
+        httpRes = await postAiHttpStream({
+          url: endpoint,
+          headers,
+          body: JSON.stringify(bodyObj),
+          timeoutMs,
+          signal: options.signal,
+        });
       } catch (err) {
         if (options.signal?.aborted) {
           await saveStreamLog({
             status: "STOPPED",
-            model: nModel,
-            thinking: nThinking.trim(),
-            rawOutput: nContent.trim() || undefined,
+            model: resolvedModel,
+            thinking: fullThinking.trim(),
+            rawOutput: fullContent.trim() || undefined,
             errorMessage: "Stopped by user",
           });
           throw new Error("Request stopped by user");
         }
-        throw err;
-      } finally {
-        options.signal?.removeEventListener("abort", onNativeAbort);
+        const msg = err instanceof Error ? err.message : "Network error";
+        throw new Error(
+          `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure your AI server is running.`,
+        );
       }
 
-      const trimmed = nContent.trim();
-      if (trimmed) {
-        await saveStreamLog({
-          status: "SUCCESS",
-          model: nModel,
-          thinking: nThinking.trim(),
-          rawOutput: trimmed,
+      if (httpRes.statusCode === 400) {
+        const errBody = await readIncomingText(httpRes.stream).catch(() => "");
+        if (offerTools && /tool/i.test(errBody)) {
+          toolsAllowed = false;
+        }
+        delete bodyObj.tools;
+        delete bodyObj.tool_choice;
+        delete bodyObj.response_format;
+        delete bodyObj.repeat_penalty;
+        delete bodyObj.presence_penalty;
+        delete bodyObj.reasoning_effort;
+        delete bodyObj.chat_template_kwargs;
+        httpRes = await postAiHttpStream({
+          url: endpoint,
+          headers,
+          body: JSON.stringify(bodyObj),
+          timeoutMs,
+          signal: options.signal,
         });
-        return { content: trimmed, thinking: nThinking.trim(), model: nModel };
       }
-    } else if (nativeRes) {
-      await readIncomingText(nativeRes.stream).catch(() => "");
-    }
-  }
 
-  const bodyObj: Record<string, unknown> = {
-    model: selectedModel,
-    messages: preparedMessages,
-    temperature: options.temperature ?? cfg.temperature,
-    ...(options.topP !== undefined ? { top_p: options.topP } : {}),
-    ...(options.presencePenalty !== undefined
-      ? { presence_penalty: options.presencePenalty }
-      : {}),
-    ...(isOllama && options.repeatPenalty !== undefined
-      ? { repeat_penalty: options.repeatPenalty }
-      : {}),
-    ...(options.think === false
-      ? {
-        reasoning_effort: "none",
-        chat_template_kwargs: { enable_thinking: false },
+      if (httpRes.statusCode < 200 || httpRes.statusCode >= 300) {
+        const errText = await readIncomingText(httpRes.stream).catch(() => "");
+        throw new Error(
+          `AI provider returned HTTP ${httpRes.statusCode}: ${errText.slice(0, 240) || httpRes.statusMessage}`,
+        );
       }
-      : {}),
-    stream: true,
-    ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
-    ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
-  };
 
-  let httpRes: Awaited<ReturnType<typeof postAiHttpStream>>;
-  try {
-    httpRes = await postAiHttpStream({
-      url: endpoint,
-      headers,
-      body: JSON.stringify(bodyObj),
-      timeoutMs,
-      signal: options.signal,
-    });
-  } catch (err) {
-    if (options.signal?.aborted) {
-      await saveStreamLog({
-        status: "STOPPED",
-        model: selectedModel,
-        errorMessage: "Stopped by user",
-      });
-      throw new Error("Request stopped by user");
-    }
-    const msg = err instanceof Error ? err.message : "Network error";
-    throw new Error(
-      `Could not reach AI provider at ${cfg.baseUrl} (${msg}). Check AI Settings or ensure your AI server is running.`,
-    );
-  }
-
-  if (httpRes.statusCode === 400) {
-    await readIncomingText(httpRes.stream).catch(() => "");
-    delete bodyObj.response_format;
-    delete bodyObj.repeat_penalty;
-    delete bodyObj.presence_penalty;
-    delete bodyObj.reasoning_effort;
-    delete bodyObj.chat_template_kwargs;
-    httpRes = await postAiHttpStream({
-      url: endpoint,
-      headers,
-      body: JSON.stringify(bodyObj),
-      timeoutMs,
-      signal: options.signal,
-    });
-  }
-
-  if (httpRes.statusCode < 200 || httpRes.statusCode >= 300) {
-    const errText = await readIncomingText(httpRes.stream).catch(() => "");
-    throw new Error(
-      `AI provider returned HTTP ${httpRes.statusCode}: ${errText.slice(0, 240) || httpRes.statusMessage}`,
-    );
-  }
-
-  const contentType = String(httpRes.headers["content-type"] || "");
-  if (contentType.includes("application/json")) {
-    const rawJson = await readIncomingText(httpRes.stream);
-    const data = JSON.parse(rawJson) as {
-      choices?: Array<{
-        message?: {
-          content?: string;
-          reasoning?: string;
-          reasoning_content?: string;
-          thinking?: string;
+      const contentType = String(httpRes.headers["content-type"] || "");
+      if (contentType.includes("application/json")) {
+        const rawJson = await readIncomingText(httpRes.stream);
+        const data = JSON.parse(rawJson) as {
+          choices?: Array<{
+            message?: {
+              content?: string | null;
+              reasoning?: string;
+              reasoning_content?: string;
+              thinking?: string;
+              tool_calls?: Array<{
+                id?: string;
+                function?: { name?: string; arguments?: unknown };
+              }>;
+            };
+          }>;
+          model?: string;
         };
-      }>;
-      model?: string;
-    };
-    const msg = data.choices?.[0]?.message;
-    const think =
-      msg?.reasoning || msg?.reasoning_content || msg?.thinking || "";
-    const text = msg?.content?.trim() || "";
-    if (think && options.onThinking) options.onThinking(think);
-    if (!text) {
-      await saveStreamLog({
-        status: "ERROR",
-        model: data.model || selectedModel,
-        thinking: think,
-        errorMessage: "AI provider returned an empty response.",
-      });
-      throw new Error("AI provider returned an empty response.");
-    }
-    options.onToken(text);
-    await saveStreamLog({
-      status: "SUCCESS",
-      model: data.model || selectedModel,
-      thinking: think,
-      rawOutput: text,
-    });
-    return { content: text, thinking: think, model: data.model || selectedModel };
-  }
+        if (data.model) resolvedModel = data.model;
+        const msg = data.choices?.[0]?.message;
+        const think =
+          msg?.reasoning || msg?.reasoning_content || msg?.thinking || "";
+        if (think) {
+          roundThinking += think;
+          fullThinking += think;
+          options.onThinking?.(think);
+        }
+        const text = msg?.content?.trim() || "";
+        if (text) {
+          roundContent = text;
+          options.onToken(text);
+        }
+        roundToolCalls = normalizeNativeToolCalls(msg?.tool_calls, round);
+      } else {
+        let buffer = "";
+        let insideThinkTag = false;
+        const streamedCallsMap = new Map<
+          number,
+          { id: string; type: "function"; function: { name: string; arguments: string } }
+        >();
 
-  let buffer = "";
-  let fullContent = "";
-  let fullThinking = "";
-  let resolvedModel = selectedModel;
-  let insideThinkTag = false;
+        httpRes.stream.setTimeout(timeoutMs, () => {
+          httpRes.stream.destroy(
+            new Error(
+              `AI stream idle timeout after ${Math.round(timeoutMs / 1000)}s`,
+            ),
+          );
+        });
 
-  // Enforce per-chunk idle timeout on the incoming stream too
-  httpRes.stream.setTimeout(timeoutMs, () => {
-    httpRes.stream.destroy(
-      new Error(
-        `AI stream idle timeout after ${Math.round(timeoutMs / 1000)}s`,
-      ),
-    );
-  });
+        const processLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith("data:")) return;
+          const payload = line.slice(5).trim();
+          if (payload === "[DONE]") return;
 
-  const processLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line || !line.startsWith("data:")) return;
-    const payload = line.slice(5).trim();
-    if (payload === "[DONE]") return;
-
-    try {
-      const chunk = JSON.parse(payload) as {
-        model?: string;
-        choices?: Array<{
-          delta?: {
-            content?: string;
-            reasoning?: string;
-            reasoning_content?: string;
-            thinking?: string;
-          };
-          message?: {
-            content?: string;
-            reasoning?: string;
-            reasoning_content?: string;
-            thinking?: string;
-          };
-        }>;
-      };
-      if (chunk.model) resolvedModel = chunk.model;
-      const choice = chunk.choices?.[0];
-      const reasonDelta =
-        choice?.delta?.reasoning ??
-        choice?.delta?.reasoning_content ??
-        choice?.delta?.thinking ??
-        choice?.message?.reasoning ??
-        choice?.message?.reasoning_content ??
-        choice?.message?.thinking;
-      if (reasonDelta) {
-        fullThinking += reasonDelta;
-        options.onThinking?.(reasonDelta);
-      }
-
-      const delta =
-        choice?.delta?.content ?? choice?.message?.content;
-      if (delta) {
-        // Also route inline <think>...</think> tags if emitted inside content
-        let remaining = delta;
-        while (remaining.length > 0) {
-          if (!insideThinkTag) {
-            const openIdx = remaining.indexOf("<think>");
-            if (openIdx === -1) {
-              fullContent += remaining;
-              options.onToken(remaining);
-              remaining = "";
-            } else {
-              const before = remaining.slice(0, openIdx);
-              if (before) {
-                fullContent += before;
-                options.onToken(before);
-              }
-              insideThinkTag = true;
-              remaining = remaining.slice(openIdx + 7);
+          try {
+            const chunk = JSON.parse(payload) as {
+              model?: string;
+              choices?: Array<{
+                delta?: {
+                  content?: string;
+                  reasoning?: string;
+                  reasoning_content?: string;
+                  thinking?: string;
+                  tool_calls?: Array<{
+                    index?: number;
+                    id?: string;
+                    function?: { name?: string; arguments?: string };
+                  }>;
+                };
+                message?: {
+                  content?: string;
+                  reasoning?: string;
+                  reasoning_content?: string;
+                  thinking?: string;
+                  tool_calls?: Array<{
+                    id?: string;
+                    function?: { name?: string; arguments?: unknown };
+                  }>;
+                };
+              }>;
+            };
+            if (chunk.model) resolvedModel = chunk.model;
+            const choice = chunk.choices?.[0];
+            const reasonDelta =
+              choice?.delta?.reasoning ??
+              choice?.delta?.reasoning_content ??
+              choice?.delta?.thinking ??
+              choice?.message?.reasoning ??
+              choice?.message?.reasoning_content ??
+              choice?.message?.thinking;
+            if (reasonDelta) {
+              roundThinking += reasonDelta;
+              fullThinking += reasonDelta;
+              options.onThinking?.(reasonDelta);
             }
-          } else {
-            const closeIdx = remaining.indexOf("</think>");
-            if (closeIdx === -1) {
-              fullThinking += remaining;
-              options.onThinking?.(remaining);
-              remaining = "";
-            } else {
-              const thinkPart = remaining.slice(0, closeIdx);
-              if (thinkPart) {
-                fullThinking += thinkPart;
-                options.onThinking?.(thinkPart);
+
+            if (choice?.delta?.tool_calls) {
+              for (let i = 0; i < choice.delta.tool_calls.length; i++) {
+                const tc = choice.delta.tool_calls[i];
+                const idx = typeof tc.index === "number" ? tc.index : i;
+                const existing = streamedCallsMap.get(idx) || {
+                  id: tc.id || `call_${round}_${idx}`,
+                  type: "function" as const,
+                  function: { name: "", arguments: "" },
+                };
+                if (tc.id) existing.id = tc.id;
+                if (tc.function?.name) existing.function.name += tc.function.name;
+                if (tc.function?.arguments) {
+                  existing.function.arguments += tc.function.arguments;
+                }
+                streamedCallsMap.set(idx, existing);
               }
-              insideThinkTag = false;
-              remaining = remaining.slice(closeIdx + 8);
+            }
+            if (choice?.message?.tool_calls && streamedCallsMap.size === 0) {
+              const normalized = normalizeNativeToolCalls(choice.message.tool_calls, round);
+              normalized.forEach((tc, idx) => streamedCallsMap.set(idx, tc));
+            }
+
+            const delta = choice?.delta?.content ?? choice?.message?.content;
+            if (delta) {
+              let remaining = delta;
+              while (remaining.length > 0) {
+                if (!insideThinkTag) {
+                  const openIdx = remaining.indexOf("<think>");
+                  if (openIdx === -1) {
+                    roundContent += remaining;
+                    options.onToken(remaining);
+                    remaining = "";
+                  } else {
+                    const before = remaining.slice(0, openIdx);
+                    if (before) {
+                      roundContent += before;
+                      options.onToken(before);
+                    }
+                    insideThinkTag = true;
+                    remaining = remaining.slice(openIdx + 7);
+                  }
+                } else {
+                  const closeIdx = remaining.indexOf("</think>");
+                  if (closeIdx === -1) {
+                    roundThinking += remaining;
+                    fullThinking += remaining;
+                    options.onThinking?.(remaining);
+                    remaining = "";
+                  } else {
+                    const thinkPart = remaining.slice(0, closeIdx);
+                    if (thinkPart) {
+                      roundThinking += thinkPart;
+                      fullThinking += thinkPart;
+                      options.onThinking?.(thinkPart);
+                    }
+                    insideThinkTag = false;
+                    remaining = remaining.slice(closeIdx + 8);
+                  }
+                }
+              }
+            }
+          } catch {
+            // Ignore partial or keepalive lines
+          }
+        };
+
+        const onStreamAbort = () => {
+          httpRes.stream.destroy(new Error("Request stopped by user"));
+        };
+        options.signal?.addEventListener("abort", onStreamAbort, { once: true });
+
+        try {
+          for await (const chunk of httpRes.stream) {
+            buffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || "";
+            for (const rawLine of lines) processLine(rawLine);
+            if (!roundContent && streamedCallsMap.size === 0) {
+              const abortReason = detectThinkingAbort(roundThinking);
+              if (abortReason) {
+                httpRes.stream.destroy();
+                await saveStreamLog({
+                  status: "ERROR",
+                  model: resolvedModel,
+                  thinking: fullThinking.trim(),
+                  errorMessage: abortReason,
+                });
+                throw new Error(abortReason);
+              }
             }
           }
+          if (buffer.trim()) processLine(buffer);
+        } catch (err) {
+          if (options.signal?.aborted) {
+            await saveStreamLog({
+              status: "STOPPED",
+              model: resolvedModel,
+              thinking: fullThinking.trim(),
+              rawOutput: (fullContent + roundContent).trim() || undefined,
+              errorMessage: "Stopped by user",
+            });
+            throw new Error("Request stopped by user");
+          }
+          throw err;
+        } finally {
+          options.signal?.removeEventListener("abort", onStreamAbort);
         }
-      }
-    } catch {
-      // Ignore partial or keepalive lines
-    }
-  };
 
-  const onStreamAbort = () => {
-    httpRes.stream.destroy(new Error("Request stopped by user"));
-  };
-  options.signal?.addEventListener("abort", onStreamAbort, { once: true });
-
-  try {
-    for await (const chunk of httpRes.stream) {
-      buffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || "";
-      for (const rawLine of lines) processLine(rawLine);
-      if (!fullContent) {
-        const abortReason = detectThinkingAbort(fullThinking);
-        if (abortReason) {
-          httpRes.stream.destroy();
-          await saveStreamLog({
-            status: "ERROR",
-            model: resolvedModel,
-            thinking: fullThinking.trim(),
-            errorMessage: abortReason,
-          });
-          throw new Error(abortReason);
-        }
+        roundToolCalls = Array.from(streamedCallsMap.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([, call]) => call)
+          .filter((call) => Boolean(call.function.name));
       }
     }
-    if (buffer.trim()) processLine(buffer);
-  } catch (err) {
-    if (options.signal?.aborted) {
-      await saveStreamLog({
-        status: "STOPPED",
-        model: resolvedModel,
-        thinking: fullThinking.trim(),
-        rawOutput: fullContent.trim() || undefined,
-        errorMessage: "Stopped by user",
+
+    if (roundToolCalls.length > 0 && offerTools && options.onToolCall) {
+      currentMessages.push({
+        role: "assistant",
+        content: roundContent || null,
+        tool_calls: roundToolCalls,
       });
-      throw new Error("Request stopped by user");
+
+      for (const tc of roundToolCalls) {
+        const exec = await options.onToolCall(tc.function.name, tc.function.arguments);
+        if (exec.summary) {
+          const line = `\n${exec.summary}\n`;
+          fullThinking += line;
+          options.onThinking?.(line);
+        }
+        currentMessages.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          name: tc.function.name,
+          content: exec.resultJson,
+        });
+      }
+
+      if (roundContent.trim()) {
+        fullContent += roundContent;
+        options.onToken("\n\n");
+        fullContent += "\n\n";
+      }
+      continue;
     }
-    throw err;
-  } finally {
-    options.signal?.removeEventListener("abort", onStreamAbort);
+
+    if (!roundContent.trim() && round > 0 && round < maxToolRounds) {
+      toolsAllowed = false;
+      currentMessages = [
+        ...currentMessages,
+        {
+          role: "user",
+          content:
+            "Provide your complete, clear answer for the student directly now using the retrieved notes (do not call any more tools).",
+        },
+      ];
+      continue;
+    }
+
+    fullContent += roundContent;
+    break;
   }
 
   const trimmed = fullContent.trim();
@@ -1972,7 +2230,20 @@ function extractPageRangeFromNote(
   return clampSpanText([cleaned], maxChars);
 }
 
+function countNotePageMarkers(text: string | null): number | null {
+  if (!text) return null;
+  const re = /\[(?:Page|Slide)\s+(\d+)\]/gi;
+  let maxPage = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const p = Number(m[1]);
+    if (p > maxPage) maxPage = p;
+  }
+  return maxPage > 0 ? maxPage : null;
+}
+
 export interface CourseStudyContext {
+  termId: string;
   subject: { id: string; name: string; code: string | null } | null;
   module: {
     id: string;
@@ -1994,6 +2265,14 @@ export interface CourseStudyContext {
   moduleRoadmap: string;
   syllabusContext: string;
   materialExcerpts: string;
+  notesInventory: Array<{
+    id: string;
+    title: string;
+    fileName: string;
+    subjectName: string | null;
+    totalPages: number | null;
+    charCount: number;
+  }>;
   openedNotes: Array<{
     id: string;
     title: string;
@@ -2229,9 +2508,10 @@ export async function buildCourseStudyContext(options: {
   }
 
   // Filter candidate notes strictly to active subject & module
-  let candidateNotes = activeSubject
+  const subjectScopedNotes = activeSubject
     ? allNotes.filter((n) => n.subjectId === activeSubject!.id)
     : allNotes;
+  let candidateNotes = subjectScopedNotes;
 
   if (activeModule && candidateNotes.length > 1) {
     const targetModNum = extractModNumHint(activeModule.name);
@@ -2247,6 +2527,7 @@ export async function buildCourseStudyContext(options: {
   }
 
   // Ensure extractedText is present for candidate notes and score them
+  const loadedTextMap = new Map<string, string>();
   const loadedNotes: Array<{
     note: (typeof candidateNotes)[number];
     text: string;
@@ -2267,6 +2548,7 @@ export async function buildCourseStudyContext(options: {
   for (const n of candidateNotes.slice(0, 12)) {
     const text = await ensureNoteText(n);
     if (!text) continue;
+    loadedTextMap.set(n.id, text);
 
     let score = 1;
     const header = `${n.title} ${n.fileName}`;
@@ -2403,7 +2685,26 @@ export async function buildCourseStudyContext(options: {
     }
   }
 
+  const notesInventory = await Promise.all(
+    subjectScopedNotes.slice(0, 15).map(async (n) => {
+      const resolved =
+        loadedTextMap.get(n.id) ??
+        n.extractedText ??
+        (await ensureNoteText(n)) ??
+        "";
+      return {
+        id: n.id,
+        title: n.title,
+        fileName: n.fileName,
+        subjectName: n.subject?.name || null,
+        totalPages: countNotePageMarkers(resolved),
+        charCount: resolved.length,
+      };
+    }),
+  );
+
   return {
+    termId: activeTerm.id,
     subject: activeSubject
       ? {
         id: activeSubject.id,
@@ -2429,6 +2730,7 @@ export async function buildCourseStudyContext(options: {
     moduleRoadmap,
     syllabusContext: syllabusLines.join("\n"),
     materialExcerpts: excerptBlocks.join("\n\n---\n\n"),
+    notesInventory,
     openedNotes,
   };
 }

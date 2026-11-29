@@ -14,6 +14,7 @@ import {
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 import { ensureActiveTerm } from "@/lib/terms";
 import { formatSearchResultsForPrompt, searchWebTool } from "@/lib/web-search";
+import { createNoteToolExecutor, NOTE_READER_TOOLS } from "@/lib/note-tools";
 
 const THREAD_INCLUDE = {
   subject: { select: { id: true, name: true, code: true, color: true } },
@@ -142,6 +143,18 @@ export async function POST(request: NextRequest) {
       content: m.content,
     }));
 
+    const hasUploadedNotes = studyCtx.notesInventory.length > 0;
+    const notesInventoryText = studyCtx.notesInventory
+      .map(
+        (n) =>
+          `- noteId="${n.id}" | "${n.title}" (${n.fileName}${n.totalPages ? `, ${n.totalPages} pages` : ""}, ${n.charCount} chars)`,
+      )
+      .join("\n");
+    const pageHintText =
+      studyCtx.topic?.startPage != null
+        ? `Pages ${studyCtx.topic.startPage}${studyCtx.topic.endPage != null && studyCtx.topic.endPage !== studyCtx.topic.startPage ? `–${studyCtx.topic.endPage}` : ""}`
+        : null;
+
     if (
       (action === "explain" || action === "regenerate") &&
       studyCtx.topic &&
@@ -161,6 +174,9 @@ export async function POST(request: NextRequest) {
         totalTopics: studyCtx.topic.total,
         moduleRoadmap: studyCtx.moduleRoadmap,
         materialExcerpts: studyCtx.materialExcerpts,
+        notesInventory: notesInventoryText,
+        pageHint: pageHintText,
+        hasUploadedNotes,
         regenerateHint: action === "regenerate",
         think,
       });
@@ -176,6 +192,8 @@ export async function POST(request: NextRequest) {
         moduleName: studyCtx.module.name,
         topicName: studyCtx.topic.name,
         materialExcerpts: studyCtx.materialExcerpts,
+        notesInventory: notesInventoryText,
+        hasUploadedNotes,
         history: historyMessages,
         think,
       });
@@ -191,6 +209,8 @@ export async function POST(request: NextRequest) {
         moduleName: studyCtx.module.name,
         topicName: studyCtx.topic.name,
         materialExcerpts: studyCtx.materialExcerpts,
+        notesInventory: notesInventoryText,
+        hasUploadedNotes,
         history: historyMessages,
         think,
       });
@@ -216,9 +236,12 @@ export async function POST(request: NextRequest) {
           : "General Course Material",
         moduleLabel: studyCtx.module?.name || null,
         topicLabel: studyCtx.topic?.name || null,
+        pageHint: pageHintText,
         studentProfileLine: studentProfile.summaryLine,
         syllabusContext: studyCtx.syllabusContext,
         materialExcerpts: studyCtx.materialExcerpts,
+        notesInventory: notesInventoryText,
+        hasUploadedNotes,
         webBlock,
         history: historyMessages,
         message: queryText,
@@ -299,16 +322,36 @@ export async function POST(request: NextRequest) {
                 : undefined,
             });
 
+            const noteTools = hasUploadedNotes
+              ? createNoteToolExecutor({
+                userId,
+                termId: studyCtx.termId,
+                subjectId: studyCtx.subject?.id || null,
+                initialOpenedNotes: studyCtx.openedNotes,
+                onProgress: (line) => sendEvent("thinking", { text: `${line}\n` }),
+              })
+              : null;
+
             const { content: reply, model } = await callAiChatStream({
               userId,
               logFeature: `chat_${action}`,
               signal: request.signal,
               ...aiRequest,
+              tools: noteTools ? NOTE_READER_TOOLS : undefined,
+              onToolCall: noteTools ? noteTools.execute : undefined,
               onThinking: (text) => sendEvent("thinking", { text }),
               onToken: (text) => sendEvent("token", { text }),
             });
 
-            const msgMeta = JSON.stringify({ ...baseMetadata, model });
+            const finalOpenedNotes = noteTools
+              ? noteTools.getOpenedNotes()
+              : studyCtx.openedNotes;
+
+            const msgMeta = JSON.stringify({
+              ...baseMetadata,
+              openedNotes: finalOpenedNotes,
+              model,
+            });
 
             await prisma.chatMessage.createMany({
               data: [
@@ -340,7 +383,7 @@ export async function POST(request: NextRequest) {
             sendEvent("done", {
               thread: updatedThread,
               model,
-              openedNotes: studyCtx.openedNotes,
+              openedNotes: finalOpenedNotes,
               webSources,
               topic: studyCtx.topic,
               nextTopic: studyCtx.nextTopic,
@@ -365,11 +408,26 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const syncNoteTools = hasUploadedNotes
+      ? createNoteToolExecutor({
+        userId: user.id,
+        termId: studyCtx.termId,
+        subjectId: studyCtx.subject?.id || null,
+        initialOpenedNotes: studyCtx.openedNotes,
+      })
+      : null;
+
     const { content: reply, model } = await callAiChat({
       userId: user.id,
       logFeature: `chat_${action}`,
       ...aiRequest,
+      tools: syncNoteTools ? NOTE_READER_TOOLS : undefined,
+      onToolCall: syncNoteTools ? syncNoteTools.execute : undefined,
     });
+
+    const finalOpenedNotes = syncNoteTools
+      ? syncNoteTools.getOpenedNotes()
+      : studyCtx.openedNotes;
 
     await prisma.chatMessage.createMany({
       data: [
@@ -387,7 +445,11 @@ export async function POST(request: NextRequest) {
           threadId: thread.id,
           role: "assistant",
           content: reply,
-          metadata: JSON.stringify({ ...baseMetadata, model }),
+          metadata: JSON.stringify({
+            ...baseMetadata,
+            openedNotes: finalOpenedNotes,
+            model,
+          }),
         },
       ],
     });
@@ -401,7 +463,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       thread: updatedThread,
       model,
-      openedNotes: studyCtx.openedNotes,
+      openedNotes: finalOpenedNotes,
       webSources,
       topic: studyCtx.topic,
       nextTopic: studyCtx.nextTopic,
