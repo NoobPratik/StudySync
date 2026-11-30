@@ -308,7 +308,7 @@ model Deadline {
   aiAnswer     String?  // Persisted AI-generated solution
   aiAnswerMode String?  // answer | project_report | viva_prep
   aiSources    String?  // JSON of openedNotes + webSources
-  deadlineType String   @default("ASSIGNMENT") // ASSIGNMENT, LAB_EXAM, TEST, MID_SEM, END_SEM, PROJECT, OTHER
+  deadlineType String   @default("ASSIGNMENT") // ASSIGNMENT, CAT_EXAM, LAB_EXAM, PROJECT, OTHER
   dueAt        DateTime
   priority     String   @default("MEDIUM") // LOW, MEDIUM, HIGH, URGENT
   status       String   @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED

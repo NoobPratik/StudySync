@@ -37,7 +37,6 @@ import { DateInputDDMMYYYY } from "@/components/ui/date-input";
 import {
   SegmentedControl,
   StudioCheckbox,
-  TimePickerInput,
 } from "@/components/ui/studio-controls";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -68,6 +67,7 @@ import { readSseStream } from "@/lib/sse-client";
 import { exportElementAsPdf, type PdfStudentMeta } from "@/lib/export-pdf";
 import {
   cn,
+  formatDate,
   formatDateTime,
   formatRelativeTime,
   getDeadlineColor,
@@ -90,10 +90,8 @@ interface DeadlineItem {
   aiSources: string | null;
   deadlineType:
     | "ASSIGNMENT"
+    | "CAT_EXAM"
     | "LAB_EXAM"
-    | "TEST"
-    | "MID_SEM"
-    | "END_SEM"
     | "PROJECT"
     | "OTHER";
   dueAt: string;
@@ -145,13 +143,29 @@ interface ParsedDocMeta {
 
 const DEADLINE_TYPES = [
   { value: "ASSIGNMENT", label: "Assignment" },
+  { value: "CAT_EXAM", label: "Cat Exam" },
   { value: "LAB_EXAM", label: "Lab Exam" },
-  { value: "TEST", label: "Quiz / Test" },
-  { value: "MID_SEM", label: "Mid-Sem" },
-  { value: "END_SEM", label: "End-Sem" },
   { value: "PROJECT", label: "Project" },
   { value: "OTHER", label: "Other" },
 ] as const;
+
+function normalizeDeadlineType(
+  rawType: string,
+): DeadlineItem["deadlineType"] {
+  if (
+    rawType === "ASSIGNMENT" ||
+    rawType === "CAT_EXAM" ||
+    rawType === "LAB_EXAM" ||
+    rawType === "PROJECT" ||
+    rawType === "OTHER"
+  ) {
+    return rawType;
+  }
+  if (rawType === "TEST" || rawType === "MID_SEM" || rawType === "END_SEM") {
+    return "CAT_EXAM";
+  }
+  return "OTHER";
+}
 
 const PRIORITY_OPTIONS: Array<{
   value: DeadlineItem["priority"];
@@ -227,7 +241,6 @@ export default function DeadlinesPage() {
   const [dueDate, setDueDate] = useState(() =>
     format(new Date(Date.now() + 86400000), "yyyy-MM-dd"),
   );
-  const [dueTime, setDueTime] = useState("23:59");
   const [priority, setPriority] = useState<DeadlineItem["priority"]>("MEDIUM");
   const [status, setStatus] = useState<DeadlineItem["status"]>("PENDING");
   const [subjectId, setSubjectId] = useState("NONE");
@@ -502,7 +515,6 @@ export default function DeadlinesPage() {
     setShowParsedPreview(true);
     setDeadlineType("ASSIGNMENT");
     setDueDate(format(new Date(Date.now() + 86400000), "yyyy-MM-dd"));
-    setDueTime("23:59");
     setPriority("MEDIUM");
     setStatus("PENDING");
     setSubjectId("NONE");
@@ -517,9 +529,8 @@ export default function DeadlinesPage() {
     setAssignmentInputMode(item.questions ? "paste" : "upload");
     setParsedDocMeta(null);
     setShowParsedPreview(true);
-    setDeadlineType(item.deadlineType);
+    setDeadlineType(normalizeDeadlineType(item.deadlineType));
     setDueDate(format(dt, "yyyy-MM-dd"));
-    setDueTime(format(dt, "HH:mm"));
     setPriority(item.priority);
     setStatus(item.status);
     setSubjectId(item.subjectId || "NONE");
@@ -537,7 +548,7 @@ export default function DeadlinesPage() {
       return;
     }
 
-    const dueAt = new Date(`${dueDate}T${dueTime}:00`);
+    const dueAt = new Date(`${dueDate}T23:59:59`);
     setSubmitting(true);
     try {
       const payload = {
@@ -971,7 +982,7 @@ export default function DeadlinesPage() {
         description={
           aiEnabled
             ? "Grouped queue with one-click assignment solving, PDF export, and WhatsApp extraction."
-            : "Grouped submission tracker across assignments, lab exams, mid-sems, and projects."
+            : "Grouped submission tracker across assignments, cat exams, lab exams, and projects."
         }
         secondaryAction={
           aiEnabled ? (
@@ -1202,7 +1213,7 @@ export default function DeadlinesPage() {
                               {formatRelativeTime(item.dueAt)}
                             </p>
                             <p className="text-[10px] font-mono tabular-nums text-muted-foreground">
-                              {formatDateTime(item.dueAt)}
+                              {formatDate(item.dueAt)}
                             </p>
                           </div>
 
@@ -1264,7 +1275,7 @@ export default function DeadlinesPage() {
                 <DialogDescription className="tabular-nums">
                   {helperTarget.title}
                   {helperTarget.subject ? ` · ${helperTarget.subject.name}` : ""}
-                  {` · Due ${formatDateTime(helperTarget.dueAt)} (${formatRelativeTime(helperTarget.dueAt)})`}
+                  {` · Due ${formatDate(helperTarget.dueAt)} (${formatRelativeTime(helperTarget.dueAt)})`}
                 </DialogDescription>
               </DialogHeader>
 
@@ -1575,7 +1586,7 @@ export default function DeadlinesPage() {
                                           : "Assignment Submission",
                                     subjectName: helperTarget.subject?.name || null,
                                     categoryLabel: helperTarget.deadlineType.replace("_", " "),
-                                    dueDateLabel: formatDateTime(helperTarget.dueAt),
+                                    dueDateLabel: formatDate(helperTarget.dueAt),
                                     contentElement: solverAnswerRef.current,
                                     student: studentMeta,
                                     includeStudentHeader: includeProfileHeader,
@@ -1725,9 +1736,9 @@ export default function DeadlinesPage() {
               </div>
             </div>
 
-            {/* Subject & Schedule Grid */}
+            {/* Subject & Due Date */}
             <div className="rounded-xl border border-white/[0.08] bg-black/25 p-4 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium text-foreground/90">
                     Subject
@@ -1756,17 +1767,6 @@ export default function DeadlinesPage() {
                     value={dueDate}
                     onChange={setDueDate}
                     required
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="dl-time" className="text-xs font-medium text-foreground/90">
-                    Due Time
-                  </Label>
-                  <TimePickerInput
-                    id="dl-time"
-                    value={dueTime}
-                    onChange={setDueTime}
                   />
                 </div>
               </div>
@@ -2210,7 +2210,7 @@ export default function DeadlinesPage() {
                               </Badge>
                             </div>
                             <p className="text-muted-foreground">
-                              Due: {formatDateTime(d.dueAt)}
+                              Due: {formatDate(d.dueAt)}
                             </p>
                             {d.description && (
                               <p className="text-muted-foreground">{d.description}</p>

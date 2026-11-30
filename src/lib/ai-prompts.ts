@@ -602,8 +602,8 @@ Current date/time: ${params.nowIso}.
 Student's subjects: ${params.subjectsSummary || "None yet"}.
 
 Read the exported WhatsApp group chat and extract ONLY real academic items (ignore casual chatter, memes, greetings, and jokes):
-1. "deadlines": Assignments, lab exams, unit tests, mid-sem/end-sem exams, group projects, submissions.
-   - deadlineType must be one of: ASSIGNMENT, LAB_EXAM, TEST, MID_SEM, END_SEM, PROJECT, OTHER
+1. "deadlines": Assignments, cat exams, lab exams, group projects, submissions.
+   - deadlineType must be one of: ASSIGNMENT, CAT_EXAM, LAB_EXAM, PROJECT, OTHER
    - priority must be one of: LOW, MEDIUM, HIGH, URGENT
    - dueAt must be an ISO 8601 datetime string (infer year/month relative to current date ${params.nowIso}; default time 23:59:00 if unspecified)
    - subjectId: exact matching id from "Student's subjects" above if clearly matched, otherwise null

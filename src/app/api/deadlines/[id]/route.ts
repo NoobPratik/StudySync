@@ -9,15 +9,7 @@ const updateDeadlineSchema = z.object({
   description: z.string().max(2000).optional().nullable(),
   questions: z.string().max(60000).optional().nullable(),
   deadlineType: z
-    .enum([
-      "ASSIGNMENT",
-      "LAB_EXAM",
-      "TEST",
-      "MID_SEM",
-      "END_SEM",
-      "PROJECT",
-      "OTHER",
-    ])
+    .enum(["ASSIGNMENT", "CAT_EXAM", "LAB_EXAM", "PROJECT", "OTHER"])
     .optional(),
   dueAt: z.string().optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),

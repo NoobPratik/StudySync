@@ -113,10 +113,8 @@ export async function POST(request: NextRequest) {
     const validSubjectIds = new Set(subjects.map((s) => s.id));
     const VALID_DEADLINE_TYPES = new Set([
       "ASSIGNMENT",
+      "CAT_EXAM",
       "LAB_EXAM",
-      "TEST",
-      "MID_SEM",
-      "END_SEM",
       "PROJECT",
       "OTHER",
     ]);
@@ -140,7 +138,9 @@ export async function POST(request: NextRequest) {
       .filter((d) => typeof d.title === "string" && d.title.trim().length > 0)
       .map((d) => {
         let dt = String(d.deadlineType || "ASSIGNMENT").toUpperCase();
-        if (dt === "QUIZ") dt = "TEST";
+        if (dt === "QUIZ" || dt === "TEST" || dt === "MID_SEM" || dt === "END_SEM" || dt === "CAT") {
+          dt = "CAT_EXAM";
+        }
         let pr = String(d.priority || "MEDIUM").toUpperCase();
         if (pr === "CRITICAL") pr = "URGENT";
         const sid =
