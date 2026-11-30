@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
+import { stripNulBytes, stripNulBytesOrNull } from "@/lib/text-sanitize";
 
 const updateDeadlineSchema = z.object({
   title: z.string().min(1).max(200).optional(),
@@ -56,12 +57,12 @@ export async function PATCH(
     const deadline = await prisma.deadline.update({
       where: { id },
       data: {
-        ...(d.title !== undefined ? { title: d.title.trim() } : {}),
+        ...(d.title !== undefined ? { title: stripNulBytes(d.title.trim()) } : {}),
         ...(d.description !== undefined
-          ? { description: d.description?.trim() || null }
+          ? { description: stripNulBytesOrNull(d.description?.trim() || null) }
           : {}),
         ...(d.questions !== undefined
-          ? { questions: d.questions?.trim() || null }
+          ? { questions: stripNulBytesOrNull(d.questions?.trim() || null) }
           : {}),
         ...(d.deadlineType !== undefined
           ? { deadlineType: d.deadlineType }

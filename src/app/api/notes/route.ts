@@ -4,6 +4,7 @@ import fs from "fs/promises";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
+import { stripNulBytes, stripNulBytesOrNull } from "@/lib/text-sanitize";
 import { ensureActiveTerm } from "@/lib/terms";
 
 const UPLOAD_ROOT = path.resolve(
@@ -150,12 +151,12 @@ export async function POST(request: NextRequest) {
         userId: user.id,
         termId: activeTerm.id,
         subjectId,
-        title,
-        fileName: file.name,
-        fileType,
+        title: stripNulBytes(title),
+        fileName: stripNulBytes(file.name),
+        fileType: stripNulBytes(fileType),
         fileSize: file.size,
-        filePath: relativePath,
-        extractedText,
+        filePath: stripNulBytes(relativePath),
+        extractedText: stripNulBytesOrNull(extractedText),
       },
       select: {
         id: true,

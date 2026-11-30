@@ -12,6 +12,7 @@ import {
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 import { extractTextFromBuffer } from "@/lib/document-parser";
+import { stripNulBytes } from "@/lib/text-sanitize";
 import { formatSearchResultsForPrompt, searchWebTool } from "@/lib/web-search";
 
 export async function POST(request: NextRequest) {
@@ -77,13 +78,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const effectiveQuestions = [
-      uploadedText || "",
-      customQuestions.trim() || deadline.questions || "",
-    ]
-      .filter(Boolean)
-      .join("\n\n")
-      .trim();
+    const effectiveQuestions = stripNulBytes(
+      [
+        uploadedText || "",
+        customQuestions.trim() || deadline.questions || "",
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+        .trim(),
+    );
 
     if (uploadedText || customQuestions.trim()) {
       await prisma.deadline.update({

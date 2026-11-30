@@ -1,8 +1,15 @@
 import path from "path";
 import JSZip from "jszip";
 import { extractText } from "unpdf";
+import { stripNulBytes } from "./text-sanitize";
 
 const MAX_EXTRACTED_CHARS = 150000;
+
+function sanitizeExtractedText(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const cleaned = stripNulBytes(text).trim();
+  return cleaned || null;
+}
 
 function decodeXmlEntities(str: string): string {
   return str
@@ -39,8 +46,8 @@ async function extractDocxText(buffer: Buffer): Promise<string | null> {
       .join("")
       .trim();
   });
-  const joined = paragraphs.filter(Boolean).join("\n").trim();
-  return joined ? joined.slice(0, MAX_EXTRACTED_CHARS) : null;
+  const joined = paragraphs.filter(Boolean).join("\n");
+  return sanitizeExtractedText(joined.slice(0, MAX_EXTRACTED_CHARS));
 }
 
 async function extractOdtText(buffer: Buffer): Promise<string | null> {
@@ -59,8 +66,8 @@ async function extractOdtText(buffer: Buffer): Promise<string | null> {
       .replace(/[ \t]+/g, " ")
       .trim();
   });
-  const joined = blocks.filter(Boolean).join("\n").trim();
-  return joined ? joined.slice(0, MAX_EXTRACTED_CHARS) : null;
+  const joined = blocks.filter(Boolean).join("\n");
+  return sanitizeExtractedText(joined.slice(0, MAX_EXTRACTED_CHARS));
 }
 
 function extractRtfText(raw: string): string | null {
@@ -79,9 +86,8 @@ function extractRtfText(raw: string): string | null {
     .replace(/\\[a-z]+-?\d* ?/gi, "")
     .replace(/[{}]/g, "")
     .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return cleaned ? cleaned.slice(0, MAX_EXTRACTED_CHARS) : null;
+    .replace(/\n{3,}/g, "\n\n");
+  return sanitizeExtractedText(cleaned.slice(0, MAX_EXTRACTED_CHARS));
 }
 
 function extractHtmlText(raw: string): string | null {
@@ -94,9 +100,8 @@ function extractHtmlText(raw: string): string | null {
   )
     .replace(/[ \t]+/g, " ")
     .replace(/\n\s+/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return cleaned ? cleaned.slice(0, MAX_EXTRACTED_CHARS) : null;
+    .replace(/\n{3,}/g, "\n\n");
+  return sanitizeExtractedText(cleaned.slice(0, MAX_EXTRACTED_CHARS));
 }
 
 export async function extractTextFromBuffer(
@@ -115,7 +120,9 @@ export async function extractTextFromBuffer(
       ) ||
       lowerMime.startsWith("text/")
     ) {
-      return buffer.toString("utf-8").slice(0, MAX_EXTRACTED_CHARS).trim() || null;
+      return sanitizeExtractedText(
+        buffer.toString("utf-8").slice(0, MAX_EXTRACTED_CHARS),
+      );
     }
 
     // PDF — extract per-page to preserve exact chronological page boundaries
@@ -129,8 +136,9 @@ export async function extractTextFromBuffer(
           return clean ? `[Page ${idx + 1}]\n${clean}` : "";
         })
         .filter(Boolean);
-      const cleaned = formattedPages.join("\n\n").trim();
-      return cleaned ? cleaned.slice(0, MAX_EXTRACTED_CHARS) : null;
+      return sanitizeExtractedText(
+        formattedPages.join("\n\n").slice(0, MAX_EXTRACTED_CHARS),
+      );
     }
 
     // PowerPoint (.pptx)
@@ -153,8 +161,9 @@ export async function extractTextFromBuffer(
           slides.push(`[Slide ${i + 1}]\n${slideText}`);
         }
       }
-      const joined = slides.join("\n\n").trim();
-      return joined ? joined.slice(0, MAX_EXTRACTED_CHARS) : null;
+      return sanitizeExtractedText(
+        slides.join("\n\n").slice(0, MAX_EXTRACTED_CHARS),
+      );
     }
 
     // Word (.docx)

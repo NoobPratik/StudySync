@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
+import { stripNulBytes } from "@/lib/text-sanitize";
 import { ensureActiveTerm } from "@/lib/terms";
 
 export async function GET(request: NextRequest) {
@@ -89,9 +90,9 @@ export async function POST(request: NextRequest) {
         userId: user.id,
         termId: activeTerm.id,
         subjectId,
-        title: title || "Previous Year Question Paper",
-        fileName,
-        extractedText: extractedText.slice(0, 15000),
+        title: stripNulBytes(title || "Previous Year Question Paper"),
+        fileName: stripNulBytes(fileName),
+        extractedText: stripNulBytes(extractedText).slice(0, 15000),
       },
       select: {
         id: true,

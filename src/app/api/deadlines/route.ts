@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { ensureActiveTerm } from "@/lib/terms";
+import { stripNulBytes, stripNulBytesOrNull } from "@/lib/text-sanitize";
 
 const createDeadlineSchema = z.object({
   title: z.string().min(1, "Title is required").max(200),
@@ -95,9 +96,9 @@ export async function POST(request: NextRequest) {
       data: {
         userId: user.id,
         termId: activeTerm.id,
-        title: d.title.trim(),
-        description: d.description?.trim() || null,
-        questions: d.questions?.trim() || null,
+        title: stripNulBytes(d.title.trim()),
+        description: stripNulBytesOrNull(d.description?.trim() || null),
+        questions: stripNulBytesOrNull(d.questions?.trim() || null),
         deadlineType: d.deadlineType,
         dueAt,
         priority: d.priority,

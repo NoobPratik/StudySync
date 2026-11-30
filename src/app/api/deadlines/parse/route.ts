@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
+import { stripNulBytes } from "@/lib/text-sanitize";
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
 const MAX_ASSIGNMENT_CHARS = 60000;
@@ -45,7 +46,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const trimmed = extracted.trim();
+    const trimmed = stripNulBytes(extracted).trim();
     const truncated = trimmed.length > MAX_ASSIGNMENT_CHARS;
     const text = trimmed.slice(0, MAX_ASSIGNMENT_CHARS);
     const wordCount = text.split(/\s+/).filter(Boolean).length;
@@ -54,7 +55,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       text,
-      fileName: file.name,
+      fileName: stripNulBytes(file.name),
       charCount: text.length,
       wordCount,
       pageCount,

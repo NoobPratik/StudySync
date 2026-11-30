@@ -125,7 +125,7 @@ export default function NotesPage() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [viewMode, setViewMode] = useState<"GRID" | "LIST">("LIST");
+  const [viewMode, setViewMode] = useState<"GRID" | "LIST">("GRID");
   const [selectedSubject, setSelectedSubject] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [draggingFile, setDraggingFile] = useState(false);
