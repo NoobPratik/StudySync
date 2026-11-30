@@ -10,17 +10,93 @@ function decodeXmlEntities(str: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
 }
 
 function stripXmlTags(xml: string): string {
-  return decodeXmlTags(xml.replace(/<[^>]+>/g, " "))
+  return decodeXmlEntities(xml.replace(/<[^>]+>/g, " "))
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function decodeXmlTags(str: string): string {
-  return decodeXmlEntities(str);
+async function extractDocxText(buffer: Buffer): Promise<string | null> {
+  const zip = await JSZip.loadAsync(buffer);
+  const docFile = zip.files["word/document.xml"];
+  if (!docFile) return null;
+  const xml = await docFile.async("string");
+  const paragraphs = xml.split(/<\/w:p>/g).map((p) => {
+    const normalized = p
+      .replace(/<w:tab[^>]*\/>/g, " ")
+      .replace(/<w:br[^>]*\/>/g, "\n");
+    const runs = normalized.match(/<w:t[^>]*>[\s\S]*?<\/w:t>|\n/g) || [];
+    return runs
+      .map((r) => (r === "\n" ? "\n" : decodeXmlEntities(r.replace(/<[^>]+>/g, ""))))
+      .join("")
+      .trim();
+  });
+  const joined = paragraphs.filter(Boolean).join("\n").trim();
+  return joined ? joined.slice(0, MAX_EXTRACTED_CHARS) : null;
+}
+
+async function extractOdtText(buffer: Buffer): Promise<string | null> {
+  const zip = await JSZip.loadAsync(buffer);
+  const contentFile = zip.files["content.xml"];
+  if (!contentFile) return null;
+  const xml = await contentFile.async("string");
+  const blocks = xml.split(/<\/text:(?:p|h)>/g).map((block) => {
+    const withSpaces = block
+      .replace(/<text:tab[^>]*\/>/g, " ")
+      .replace(/<text:line-break[^>]*\/>/g, "\n")
+      .replace(/<text:s(?:\s+text:c="(\d+)")?[^>]*\/>/g, (_, count) =>
+        " ".repeat(Math.min(8, Number(count || 1))),
+      );
+    return decodeXmlEntities(withSpaces.replace(/<[^>]+>/g, ""))
+      .replace(/[ \t]+/g, " ")
+      .trim();
+  });
+  const joined = blocks.filter(Boolean).join("\n").trim();
+  return joined ? joined.slice(0, MAX_EXTRACTED_CHARS) : null;
+}
+
+function extractRtfText(raw: string): string | null {
+  const cleaned = raw
+    .replace(/\{\\(?:fonttbl|colortbl|stylesheet|info|pict|object)[\s\S]*?\}/gi, " ")
+    .replace(/\\par[d]?/gi, "\n")
+    .replace(/\\line/gi, "\n")
+    .replace(/\\tab/gi, " ")
+    .replace(/\\'([0-9a-f]{2})/gi, (_, hex) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    )
+    .replace(/\\u(-?\d+)\??/g, (_, code) => {
+      const n = Number(code);
+      return String.fromCharCode(n < 0 ? 65536 + n : n);
+    })
+    .replace(/\\[a-z]+-?\d* ?/gi, "")
+    .replace(/[{}]/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned ? cleaned.slice(0, MAX_EXTRACTED_CHARS) : null;
+}
+
+function extractHtmlText(raw: string): string | null {
+  const cleaned = decodeXmlEntities(
+    raw
+      .replace(/<(?:script|style)[\s\S]*?<\/(?:script|style)>/gi, " ")
+      .replace(/<\/(?:p|div|li|tr|h[1-6]|br\s*\/?)>/gi, "\n")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, " "),
+  )
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned ? cleaned.slice(0, MAX_EXTRACTED_CHARS) : null;
 }
 
 export async function extractTextFromBuffer(
@@ -83,16 +159,32 @@ export async function extractTextFromBuffer(
 
     // Word (.docx)
     if (ext === ".docx" || lowerMime.includes("wordprocessingml")) {
-      const zip = await JSZip.loadAsync(buffer);
-      const docFile = zip.files["word/document.xml"];
-      if (!docFile) return null;
-      const xml = await docFile.async("string");
-      const paragraphs = xml.split(/<\/w:p>/g).map((p) => {
-        const runs = p.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
-        return runs.map((r) => stripXmlTags(r)).join("");
-      });
-      const joined = paragraphs.filter(Boolean).join("\n").trim();
-      return joined ? joined.slice(0, MAX_EXTRACTED_CHARS) : null;
+      return await extractDocxText(buffer);
+    }
+
+    // OpenDocument Text (.odt)
+    if (ext === ".odt" || lowerMime.includes("opendocument.text")) {
+      return await extractOdtText(buffer);
+    }
+
+    // Rich Text Format (.rtf)
+    if (ext === ".rtf" || lowerMime.includes("rtf")) {
+      return extractRtfText(buffer.toString("utf-8"));
+    }
+
+    // Legacy .doc: handle disguised ZIP (.docx), RTF, or HTML exports cleanly
+    if (ext === ".doc" || lowerMime === "application/msword") {
+      const header = buffer.subarray(0, 64).toString("utf-8").trimStart();
+      if (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b) {
+        return await extractDocxText(buffer);
+      }
+      if (header.startsWith("{\\rtf")) {
+        return extractRtfText(buffer.toString("utf-8"));
+      }
+      if (/^<!doctype|^<html/i.test(header)) {
+        return extractHtmlText(buffer.toString("utf-8"));
+      }
+      return null;
     }
 
     return null;

@@ -88,7 +88,7 @@ export async function POST(request: NextRequest) {
     if (uploadedText || customQuestions.trim()) {
       await prisma.deadline.update({
         where: { id: deadline.id },
-        data: { questions: effectiveQuestions.slice(0, 20000) },
+        data: { questions: effectiveQuestions.slice(0, 60000) },
       });
     }
 
@@ -137,6 +137,10 @@ export async function POST(request: NextRequest) {
         ? `\n--- VERIFIED WEB SEARCH SOURCES ---\n${formatSearchResultsForPrompt(webResults)}`
         : "";
 
+    const maxQuestionsChars = Math.min(
+      48000,
+      Math.max(16000, Math.round(budgets.assignmentMaterialChars * 2)),
+    );
     const aiRequest = AI_PROMPTS.deadlineHelper({
       mode,
       title: deadline.title,
@@ -144,7 +148,7 @@ export async function POST(request: NextRequest) {
       subjectName: deadline.subject?.name || "General",
       dueAtIso: deadline.dueAt.toISOString(),
       description: deadline.description || "None",
-      effectiveQuestions,
+      effectiveQuestions: effectiveQuestions.slice(0, maxQuestionsChars),
       context,
       webBlock,
       studentProfileBlock: studentProfile.formattedBlock,

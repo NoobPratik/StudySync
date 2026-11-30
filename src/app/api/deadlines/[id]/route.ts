@@ -6,7 +6,7 @@ import { getApiUser } from "@/lib/session";
 const updateDeadlineSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(2000).optional().nullable(),
-  questions: z.string().max(20000).optional().nullable(),
+  questions: z.string().max(60000).optional().nullable(),
   deadlineType: z
     .enum([
       "ASSIGNMENT",

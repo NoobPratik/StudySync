@@ -26,11 +26,16 @@ import {
   FileDown,
   UserCheck,
   Search,
+  ClipboardPaste,
+  FileCheck,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DateInputDDMMYYYY } from "@/components/ui/date-input";
 import {
+  SegmentedControl,
   StudioCheckbox,
   TimePickerInput,
 } from "@/components/ui/studio-controls";
@@ -130,15 +135,56 @@ interface WebSource {
   url: string;
 }
 
+interface ParsedDocMeta {
+  fileName: string;
+  charCount: number;
+  wordCount: number;
+  pageCount: number | null;
+  truncated: boolean;
+}
+
 const DEADLINE_TYPES = [
   { value: "ASSIGNMENT", label: "Assignment" },
   { value: "LAB_EXAM", label: "Lab Exam" },
-  { value: "TEST", label: "Unit Test / Quiz" },
-  { value: "MID_SEM", label: "Mid-Sem Exam" },
-  { value: "END_SEM", label: "End-Sem Exam" },
-  { value: "PROJECT", label: "Group Project" },
+  { value: "TEST", label: "Quiz / Test" },
+  { value: "MID_SEM", label: "Mid-Sem" },
+  { value: "END_SEM", label: "End-Sem" },
+  { value: "PROJECT", label: "Project" },
   { value: "OTHER", label: "Other" },
+] as const;
+
+const PRIORITY_OPTIONS: Array<{
+  value: DeadlineItem["priority"];
+  label: string;
+  dot: string;
+}> = [
+  { value: "LOW", label: "Low", dot: "bg-slate-400" },
+  { value: "MEDIUM", label: "Medium", dot: "bg-indigo-400" },
+  { value: "HIGH", label: "High", dot: "bg-amber-400" },
+  { value: "URGENT", label: "Urgent", dot: "bg-rose-400" },
 ];
+
+const STATUS_OPTIONS: Array<{
+  value: DeadlineItem["status"];
+  label: string;
+}> = [
+  { value: "PENDING", label: "Pending" },
+  { value: "IN_PROGRESS", label: "In Progress" },
+  { value: "COMPLETED", label: "Completed" },
+];
+
+function titleFromFilename(fileName: string): string {
+  return fileName
+    .replace(/\.[^/.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function countWords(text: string): number {
+  const t = text.trim();
+  return t ? t.split(/\s+/).length : 0;
+}
 
 function priorityIndicator(priority: DeadlineItem["priority"]) {
   switch (priority) {
@@ -168,9 +214,14 @@ export default function DeadlinesPage() {
   const [submitting, setSubmitting] = useState(false);
 
   // Deadline form
+  const formFileRef = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
   const [questions, setQuestions] = useState("");
+  const [assignmentInputMode, setAssignmentInputMode] = useState<"upload" | "paste">("upload");
+  const [assignmentParsing, setAssignmentParsing] = useState(false);
+  const [assignmentDragActive, setAssignmentDragActive] = useState(false);
+  const [parsedDocMeta, setParsedDocMeta] = useState<ParsedDocMeta | null>(null);
+  const [showParsedPreview, setShowParsedPreview] = useState(true);
   const [deadlineType, setDeadlineType] =
     useState<DeadlineItem["deadlineType"]>("ASSIGNMENT");
   const [dueDate, setDueDate] = useState(() =>
@@ -202,7 +253,10 @@ export default function DeadlinesPage() {
     "answer" | "project_report" | "viva_prep"
   >("answer");
   const [solverQuestions, setSolverQuestions] = useState("");
-  const [solverFile, setSolverFile] = useState<File | null>(null);
+  const [solverInputMode, setSolverInputMode] = useState<"upload" | "paste">("paste");
+  const [solverParsing, setSolverParsing] = useState(false);
+  const [solverDragActive, setSolverDragActive] = useState(false);
+  const [solverParsedMeta, setSolverParsedMeta] = useState<ParsedDocMeta | null>(null);
   const [useWebSearch, setUseWebSearch] = useState(true);
   const [helperThink, setHelperThink] = useState(true);
   const [includeProfileHeader, setIncludeProfileHeader] = useState(true);
@@ -356,11 +410,96 @@ export default function DeadlinesPage() {
     };
   }, [deadlines, nowMs]);
 
+  async function parseAssignmentDocument(file: File): Promise<ParsedDocMeta & { text: string } | null> {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/deadlines/parse", {
+      method: "POST",
+      body: fd,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || `Could not parse ${file.name}`);
+    }
+    return {
+      text: String(json.text || ""),
+      fileName: String(json.fileName || file.name),
+      charCount: Number(json.charCount || 0),
+      wordCount: Number(json.wordCount || 0),
+      pageCount: typeof json.pageCount === "number" ? json.pageCount : null,
+      truncated: Boolean(json.truncated),
+    };
+  }
+
+  async function handleFormFileUpload(file: File | null) {
+    if (!file) return;
+    setAssignmentParsing(true);
+    try {
+      const parsed = await parseAssignmentDocument(file);
+      if (!parsed) return;
+      setQuestions(parsed.text);
+      setParsedDocMeta({
+        fileName: parsed.fileName,
+        charCount: parsed.charCount,
+        wordCount: parsed.wordCount,
+        pageCount: parsed.pageCount,
+        truncated: parsed.truncated,
+      });
+      setShowParsedPreview(true);
+      if (!editing && !title.trim()) {
+        const inferred = titleFromFilename(parsed.fileName);
+        if (inferred) setTitle(inferred);
+      }
+      toast.success(
+        `Parsed ${parsed.wordCount.toLocaleString()} words from ${parsed.fileName}`,
+      );
+      if (parsed.truncated) {
+        toast.info("Document was capped to 60,000 characters for storage.");
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to parse assignment file",
+      );
+    } finally {
+      setAssignmentParsing(false);
+      if (formFileRef.current) formFileRef.current.value = "";
+    }
+  }
+
+  async function handleSolverFileUpload(file: File | null) {
+    if (!file) return;
+    setSolverParsing(true);
+    try {
+      const parsed = await parseAssignmentDocument(file);
+      if (!parsed) return;
+      setSolverQuestions(parsed.text);
+      setSolverParsedMeta({
+        fileName: parsed.fileName,
+        charCount: parsed.charCount,
+        wordCount: parsed.wordCount,
+        pageCount: parsed.pageCount,
+        truncated: parsed.truncated,
+      });
+      toast.success(
+        `Loaded ${parsed.wordCount.toLocaleString()} words from ${parsed.fileName}`,
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to parse assignment file",
+      );
+    } finally {
+      setSolverParsing(false);
+      if (assignFileRef.current) assignFileRef.current.value = "";
+    }
+  }
+
   function openNew() {
     setEditing(null);
     setTitle("");
-    setDescription("");
     setQuestions("");
+    setAssignmentInputMode("upload");
+    setParsedDocMeta(null);
+    setShowParsedPreview(true);
     setDeadlineType("ASSIGNMENT");
     setDueDate(format(new Date(Date.now() + 86400000), "yyyy-MM-dd"));
     setDueTime("23:59");
@@ -374,8 +513,10 @@ export default function DeadlinesPage() {
     const dt = new Date(item.dueAt);
     setEditing(item);
     setTitle(item.title);
-    setDescription(item.description || "");
     setQuestions(item.questions || "");
+    setAssignmentInputMode(item.questions ? "paste" : "upload");
+    setParsedDocMeta(null);
+    setShowParsedPreview(true);
     setDeadlineType(item.deadlineType);
     setDueDate(format(dt, "yyyy-MM-dd"));
     setDueTime(format(dt, "HH:mm"));
@@ -391,13 +532,17 @@ export default function DeadlinesPage() {
       toast.error("Please enter a deadline title");
       return;
     }
+    if (assignmentParsing) {
+      toast.info("Please wait for the document to finish parsing");
+      return;
+    }
 
     const dueAt = new Date(`${dueDate}T${dueTime}:00`);
     setSubmitting(true);
     try {
       const payload = {
         title: title.trim(),
-        description: description.trim() || null,
+        description: editing ? editing.description : null,
         questions: questions.trim() || null,
         deadlineType,
         dueAt: dueAt.toISOString(),
@@ -626,7 +771,8 @@ export default function DeadlinesPage() {
           : "answer";
     setHelperMode(savedMode);
     setSolverQuestions(item.questions || "");
-    setSolverFile(null);
+    setSolverInputMode(item.questions ? "paste" : "upload");
+    setSolverParsedMeta(null);
     setHelperAnswer(item.aiAnswer || "");
     setHelperThinking("");
     setHelperPromptText("");
@@ -691,7 +837,6 @@ export default function DeadlinesPage() {
       fd.append("think", String(helperThink));
       fd.append("includeProfileHeader", String(includeProfileHeader));
       fd.append("stream", "true");
-      if (solverFile) fd.append("file", solverFile);
 
       const res = await fetch("/api/ai/deadline-helper", {
         method: "POST",
@@ -769,7 +914,6 @@ export default function DeadlinesPage() {
           });
         },
       });
-      setSolverFile(null);
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         upsertExternalTask({
@@ -1004,11 +1148,15 @@ export default function DeadlinesPage() {
                               >
                                 {item.title}
                               </span>
-                              {item.aiAnswer && (
+                              {item.aiAnswer ? (
                                 <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
                                   SOLVED
                                 </span>
-                              )}
+                              ) : item.questions ? (
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-medium bg-primary/15 text-accent border border-primary/30 shrink-0">
+                                  SHEET READY
+                                </span>
+                              ) : null}
                             </div>
 
                             <div className="flex items-center gap-2 text-[11px] text-muted-foreground mt-0.5 flex-wrap">
@@ -1211,54 +1359,154 @@ export default function DeadlinesPage() {
                       </div>
                     </div>
 
-                    {/* Prompt Box (resizable textarea) */}
-                    <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
+                    {/* Prompt Box (Upload PDF/Docs or Paste Text) */}
+                    <div className="space-y-3 rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <Label className="text-xs font-medium">
-                          Questions / Problem Statement
-                        </Label>
-                        <div className="flex items-center gap-1.5">
-                          {solverFile && (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-accent max-w-[160px]">
-                              <span className="truncate">{solverFile.name}</span>
-                              <button
-                                type="button"
-                                onClick={() => setSolverFile(null)}
-                                className="hover:text-foreground cursor-pointer"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
+                        <div className="flex items-center gap-2">
+                          <Label className="text-xs font-medium">
+                            Assignment Sheet / Questions
+                          </Label>
+                          {solverQuestions.trim() && (
+                            <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground">
+                              {countWords(solverQuestions).toLocaleString()} words
                             </span>
                           )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-7 text-[11px]"
-                            onClick={() => assignFileRef.current?.click()}
-                            disabled={helperLoading}
-                          >
-                            <Upload className="h-3 w-3" />
-                            {solverFile ? "Replace File" : "Upload Sheet"}
-                          </Button>
-                          <input
-                            ref={assignFileRef}
-                            type="file"
-                            accept=".pdf,.docx,.pptx,.txt,.md"
-                            className="hidden"
-                            onChange={(e) => setSolverFile(e.target.files?.[0] || null)}
-                          />
                         </div>
+                        <SegmentedControl
+                          value={solverInputMode}
+                          onChange={setSolverInputMode}
+                          options={[
+                            { value: "upload", label: "Upload PDF / Docs" },
+                            { value: "paste", label: "Paste Text" },
+                          ]}
+                        />
                       </div>
 
-                      <Textarea
-                        rows={5}
-                        placeholder="Paste assignment questions, numericals, or rubric... (drag bottom-right corner to resize)"
-                        value={solverQuestions}
-                        onChange={(e) => setSolverQuestions(e.target.value)}
-                        disabled={helperLoading}
-                        className="text-xs min-h-[110px] resize-y"
+                      <input
+                        ref={assignFileRef}
+                        type="file"
+                        accept=".pdf,.docx,.doc,.odt,.pptx,.rtf,.txt,.md"
+                        className="hidden"
+                        onChange={(e) => handleSolverFileUpload(e.target.files?.[0] || null)}
                       />
+
+                      {solverInputMode === "upload" ? (
+                        <div className="space-y-2.5">
+                          {solverParsing ? (
+                            <div className="rounded-xl border border-primary/30 bg-primary/[0.06] p-5 flex items-center justify-center gap-2.5 text-xs text-accent">
+                              <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                              <span>Parsing assignment document for AI...</span>
+                            </div>
+                          ) : solverQuestions.trim() ? (
+                            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <FileCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                                  <span className="text-xs font-medium text-foreground truncate">
+                                    {solverParsedMeta?.fileName || "Loaded Assignment Content"}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded">
+                                    {countWords(solverQuestions).toLocaleString()} words
+                                    {solverParsedMeta?.pageCount
+                                      ? ` · ${solverParsedMeta.pageCount}p`
+                                      : ""}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px]"
+                                    onClick={() => assignFileRef.current?.click()}
+                                    disabled={helperLoading}
+                                  >
+                                    <Upload className="h-3 w-3" /> Replace
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 text-[11px]"
+                                    onClick={() => setSolverInputMode("paste")}
+                                  >
+                                    View / Edit
+                                  </Button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSolverQuestions("");
+                                      setSolverParsedMeta(null);
+                                    }}
+                                    disabled={helperLoading}
+                                    className="p-1 text-muted-foreground hover:text-rose-400 cursor-pointer"
+                                    title="Clear assignment text"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-[11px] text-muted-foreground line-clamp-3 whitespace-pre-wrap">
+                                {solverQuestions.slice(0, 360)}
+                                {solverQuestions.length > 360 ? "..." : ""}
+                              </p>
+                            </div>
+                          ) : (
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => !helperLoading && assignFileRef.current?.click()}
+                              onKeyDown={(e) => {
+                                if ((e.key === "Enter" || e.key === " ") && !helperLoading) {
+                                  e.preventDefault();
+                                  assignFileRef.current?.click();
+                                }
+                              }}
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                if (!helperLoading) setSolverDragActive(true);
+                              }}
+                              onDragLeave={() => setSolverDragActive(false)}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                setSolverDragActive(false);
+                                if (!helperLoading) {
+                                  handleSolverFileUpload(e.dataTransfer.files?.[0] || null);
+                                }
+                              }}
+                              className={cn(
+                                "rounded-xl border border-dashed p-5 text-center transition-all cursor-pointer",
+                                solverDragActive
+                                  ? "border-primary bg-primary/15"
+                                  : "border-primary/35 bg-primary/[0.04] hover:border-primary/65 hover:bg-primary/[0.08]",
+                                helperLoading && "opacity-50 pointer-events-none",
+                              )}
+                            >
+                              <div className="mx-auto mb-2 h-9 w-9 rounded-full bg-primary/15 border border-primary/30 flex items-center justify-center">
+                                <Upload className="h-4 w-4 text-primary" />
+                              </div>
+                              <p className="text-xs font-medium text-foreground">
+                                Drop your assignment PDF or Word doc here, or{" "}
+                                <span className="text-accent underline underline-offset-2">
+                                  browse
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-muted-foreground mt-1">
+                                Supports PDF, DOCX, DOC, ODT, PPTX, RTF, TXT
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <Textarea
+                          rows={5}
+                          placeholder="Paste assignment questions, numericals, or rubric... (drag bottom-right corner to resize)"
+                          value={solverQuestions}
+                          onChange={(e) => setSolverQuestions(e.target.value)}
+                          disabled={helperLoading}
+                          className="text-xs min-h-[115px] resize-y"
+                        />
+                      )}
 
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <span className="text-[11px] text-muted-foreground">
@@ -1282,7 +1530,7 @@ export default function DeadlinesPage() {
                             variant="glow"
                             className="h-8 text-xs"
                             onClick={() => generateAnswer()}
-                            disabled={helperLoading}
+                            disabled={helperLoading || solverParsing}
                           >
                             {helperLoading ? (
                               <>
@@ -1413,149 +1661,388 @@ export default function DeadlinesPage() {
 
       {/* Create / Edit Deadline Modal */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>
-              {editing ? "Edit Deadline" : "Create New Deadline"}
-            </DialogTitle>
-          </DialogHeader>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto p-0 gap-0 border-glass-border bg-[#0d0d1f]/98">
+          <div className="px-6 pt-5 pb-4 border-b border-white/[0.07] bg-gradient-to-r from-primary/[0.09] via-indigo-500/[0.04] to-transparent">
+            <DialogHeader className="space-y-1">
+              <div className="flex items-center gap-3">
+                <div className="h-9 w-9 rounded-xl bg-primary/15 border border-primary/35 flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(124,58,237,0.2)]">
+                  <Target className="h-4.5 w-4.5 text-primary" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-semibold">
+                    {editing ? "Edit Deadline" : "Add Deadline & Assignment"}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    Set the schedule and upload your assignment PDF/Doc or paste questions for AI Solve.
+                  </DialogDescription>
+                </div>
+              </div>
+            </DialogHeader>
+          </div>
 
-          <form onSubmit={handleSave} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="dl-title">Title</Label>
+          <form onSubmit={handleSave} className="p-6 space-y-5">
+            {/* Title */}
+            <div className="space-y-1.5">
+              <Label htmlFor="dl-title" className="text-xs font-medium text-foreground/90">
+                Title
+              </Label>
               <Input
                 id="dl-title"
-                placeholder="e.g., DBMS Assignment 2"
+                placeholder="e.g., DBMS Assignment 2 — Normalization & ER Model"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+                className="h-10 bg-black/30 border-white/10 focus:border-primary/60"
                 required
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label>Category</Label>
-                <Select
-                  value={deadlineType}
-                  onValueChange={(v) =>
-                    setDeadlineType(v as DeadlineItem["deadlineType"])
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {DEADLINE_TYPES.map((t) => (
-                      <SelectItem key={t.value} value={t.value}>
-                        {t.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label>Subject (Optional)</Label>
-                <Select value={subjectId} onValueChange={setSubjectId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="None" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="NONE">General / None</SelectItem>
-                    {subjects.map((s) => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.code ? `${s.code} — ${s.name}` : s.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label htmlFor="dl-date">Due Date (DD-MM-YYYY)</Label>
-                <DateInputDDMMYYYY
-                  id="dl-date"
-                  value={dueDate}
-                  onChange={setDueDate}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="dl-time">Due Time</Label>
-                <TimePickerInput
-                  id="dl-time"
-                  value={dueTime}
-                  onChange={setDueTime}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label>Priority</Label>
-                <Select
-                  value={priority}
-                  onValueChange={(v) =>
-                    setPriority(v as DeadlineItem["priority"])
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="LOW">Low</SelectItem>
-                    <SelectItem value="MEDIUM">Medium</SelectItem>
-                    <SelectItem value="HIGH">High</SelectItem>
-                    <SelectItem value="URGENT">Urgent</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label>Status</Label>
-                <Select
-                  value={status}
-                  onValueChange={(v) => setStatus(v as DeadlineItem["status"])}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="PENDING">Pending</SelectItem>
-                    <SelectItem value="IN_PROGRESS">In Progress</SelectItem>
-                    <SelectItem value="COMPLETED">Completed</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
+            {/* Category Quick Pills */}
             <div className="space-y-2">
-              <Label htmlFor="dl-desc">Notes / Instructions (Optional)</Label>
-              <Textarea
-                id="dl-desc"
-                rows={2}
-                placeholder="Submission format, room, or syllabus info..."
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="dl-questions">
-                Assignment Questions / Prompt (Optional — used by AI Solve)
+              <Label className="text-xs font-medium text-foreground/90">
+                Category
               </Label>
-              <Textarea
-                id="dl-questions"
-                rows={3}
-                placeholder="Paste assignment questions here..."
-                value={questions}
-                onChange={(e) => setQuestions(e.target.value)}
-              />
+              <div className="flex flex-wrap gap-1.5">
+                {DEADLINE_TYPES.map((t) => {
+                  const active = deadlineType === t.value;
+                  return (
+                    <button
+                      key={t.value}
+                      type="button"
+                      onClick={() =>
+                        setDeadlineType(t.value as DeadlineItem["deadlineType"])
+                      }
+                      className={cn(
+                        "px-3 py-1.5 rounded-lg text-xs font-medium border transition-all cursor-pointer",
+                        active
+                          ? "bg-primary/20 border-primary/50 text-accent shadow-[0_0_12px_rgba(124,58,237,0.2)]"
+                          : "border-white/10 bg-white/[0.02] text-muted-foreground hover:text-foreground hover:border-white/20",
+                      )}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <DialogFooter>
+            {/* Subject & Schedule Grid */}
+            <div className="rounded-xl border border-white/[0.08] bg-black/25 p-4 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium text-foreground/90">
+                    Subject
+                  </Label>
+                  <Select value={subjectId} onValueChange={setSubjectId}>
+                    <SelectTrigger className="h-10 bg-input/70 border-glass-border">
+                      <SelectValue placeholder="General / None" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="NONE">General / None</SelectItem>
+                      {subjects.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {s.code ? `${s.code} — ${s.name}` : s.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="dl-date" className="text-xs font-medium text-foreground/90">
+                    Due Date
+                  </Label>
+                  <DateInputDDMMYYYY
+                    id="dl-date"
+                    value={dueDate}
+                    onChange={setDueDate}
+                    required
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="dl-time" className="text-xs font-medium text-foreground/90">
+                    Due Time
+                  </Label>
+                  <TimePickerInput
+                    id="dl-time"
+                    value={dueTime}
+                    onChange={setDueTime}
+                  />
+                </div>
+              </div>
+
+              {/* Priority & Status */}
+              <div className={cn("grid gap-4 pt-1 border-t border-white/[0.06]", editing ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1")}>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium text-foreground/90">
+                    Priority
+                  </Label>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {PRIORITY_OPTIONS.map((opt) => {
+                      const active = priority === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setPriority(opt.value)}
+                          className={cn(
+                            "h-8 px-2 rounded-lg text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer",
+                            active
+                              ? "bg-primary/20 border-primary/50 text-foreground"
+                              : "border-white/10 bg-white/[0.02] text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", opt.dot)} />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {editing && (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-foreground/90">
+                      Status
+                    </Label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {STATUS_OPTIONS.map((opt) => {
+                        const active = status === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setStatus(opt.value)}
+                            className={cn(
+                              "h-8 px-2 rounded-lg text-xs font-medium border transition-all cursor-pointer truncate",
+                              active
+                                ? "bg-primary/20 border-primary/50 text-accent"
+                                : "border-white/10 bg-white/[0.02] text-muted-foreground hover:text-foreground",
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Assignment Document Upload / Paste Questions */}
+            <div className="rounded-xl border border-white/[0.08] bg-black/25 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <FileText className="h-3.5 w-3.5 text-primary" />
+                    <Label className="text-xs font-semibold text-foreground">
+                      Assignment Questions / Sheet
+                    </Label>
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/15 text-accent border border-primary/30">
+                      AI Ready
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Upload a PDF / Word document or paste text directly for AI Solve.
+                  </p>
+                </div>
+
+                <SegmentedControl
+                  value={assignmentInputMode}
+                  onChange={setAssignmentInputMode}
+                  options={[
+                    { value: "upload", label: "Upload PDF / Docs" },
+                    { value: "paste", label: "Paste Text" },
+                  ]}
+                />
+              </div>
+
+              <input
+                ref={formFileRef}
+                type="file"
+                accept=".pdf,.docx,.doc,.odt,.pptx,.rtf,.txt,.md"
+                className="hidden"
+                onChange={(e) => handleFormFileUpload(e.target.files?.[0] || null)}
+              />
+
+              {assignmentInputMode === "upload" ? (
+                <div className="space-y-2.5">
+                  {assignmentParsing ? (
+                    <div className="rounded-xl border border-primary/35 bg-primary/[0.07] p-6 flex flex-col items-center justify-center gap-2 text-center">
+                      <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-medium text-foreground">
+                          Extracting assignment text...
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Parsing pages and formatting questions for AI Solve
+                        </p>
+                      </div>
+                    </div>
+                  ) : questions.trim() ? (
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.05] p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                            <FileCheck className="h-4 w-4 text-emerald-400" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-foreground truncate">
+                              {parsedDocMeta?.fileName || "Attached Assignment Text"}
+                            </p>
+                            <p className="text-[11px] text-emerald-300/90 font-mono tabular-nums">
+                              {countWords(questions).toLocaleString()} words ·{" "}
+                              {questions.length.toLocaleString()} chars
+                              {parsedDocMeta?.pageCount
+                                ? ` · ${parsedDocMeta.pageCount} pages`
+                                : ""}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px] border-white/10"
+                            onClick={() => formFileRef.current?.click()}
+                          >
+                            <Upload className="h-3 w-3" />
+                            Replace
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-[11px]"
+                            onClick={() => setAssignmentInputMode("paste")}
+                          >
+                            <ClipboardPaste className="h-3 w-3" />
+                            Edit Text
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuestions("");
+                              setParsedDocMeta(null);
+                            }}
+                            className="p-1.5 rounded-md text-muted-foreground hover:text-rose-400 hover:bg-white/[0.04] cursor-pointer transition-colors"
+                            title="Remove parsed assignment"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="border-t border-white/[0.06] pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowParsedPreview((v) => !v)}
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          {showParsedPreview ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                          {showParsedPreview ? "Hide extracted preview" : "Show extracted preview"}
+                        </button>
+                        {showParsedPreview && (
+                          <div className="mt-2 max-h-32 overflow-y-auto rounded-lg bg-black/35 border border-white/[0.06] p-2.5 text-[11px] text-muted-foreground whitespace-pre-wrap leading-relaxed">
+                            {questions.slice(0, 1500)}
+                            {questions.length > 1500 ? "\n..." : ""}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => formFileRef.current?.click()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          formFileRef.current?.click();
+                        }
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setAssignmentDragActive(true);
+                      }}
+                      onDragLeave={() => setAssignmentDragActive(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setAssignmentDragActive(false);
+                        handleFormFileUpload(e.dataTransfer.files?.[0] || null);
+                      }}
+                      className={cn(
+                        "rounded-xl border border-dashed p-6 text-center transition-all cursor-pointer",
+                        assignmentDragActive
+                          ? "border-primary bg-primary/15"
+                          : "border-primary/35 bg-primary/[0.04] hover:border-primary/65 hover:bg-primary/[0.08]",
+                      )}
+                    >
+                      <div className="mx-auto mb-2.5 h-10 w-10 rounded-full bg-primary/15 border border-primary/30 flex items-center justify-center">
+                        <Upload className="h-4.5 w-4.5 text-primary" />
+                      </div>
+                      <p className="text-xs font-medium text-foreground">
+                        Drop your assignment PDF or Word document here, or{" "}
+                        <span className="text-accent underline underline-offset-2">
+                          browse files
+                        </span>
+                      </p>
+                      <div className="mt-2.5 flex items-center justify-center gap-1.5 flex-wrap">
+                        {["PDF", "DOCX", "DOC", "ODT", "PPTX", "TXT"].map((ext) => (
+                          <span
+                            key={ext}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/[0.05] border border-white/10 text-muted-foreground"
+                          >
+                            .{ext.toLowerCase()}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Textarea
+                    id="dl-questions"
+                    rows={5}
+                    placeholder="Paste assignment questions, numericals, problem statement, or rubric..."
+                    value={questions}
+                    onChange={(e) => {
+                      setQuestions(e.target.value);
+                      if (parsedDocMeta) setParsedDocMeta(null);
+                    }}
+                    className="text-xs min-h-[128px] bg-black/35 border-white/10 resize-y"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span className="font-mono tabular-nums">
+                      {countWords(questions).toLocaleString()} words ·{" "}
+                      {questions.length.toLocaleString()} chars
+                    </span>
+                    {questions.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuestions("");
+                          setParsedDocMeta(null);
+                        }}
+                        className="text-muted-foreground hover:text-rose-400 cursor-pointer"
+                      >
+                        Clear text
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="pt-2 border-t border-white/[0.07]">
               <Button
                 type="button"
                 variant="outline"
@@ -1563,12 +2050,26 @@ export default function DeadlinesPage() {
               >
                 Cancel
               </Button>
-              <Button type="submit" variant="glow" disabled={submitting}>
-                {submitting
-                  ? "Saving..."
-                  : editing
-                    ? "Save Changes"
-                    : "Create Deadline"}
+              <Button
+                type="submit"
+                variant="glow"
+                disabled={submitting || assignmentParsing}
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Saving...
+                  </>
+                ) : assignmentParsing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Parsing File...
+                  </>
+                ) : editing ? (
+                  "Save Changes"
+                ) : (
+                  "Create Deadline"
+                )}
               </Button>
             </DialogFooter>
           </form>
