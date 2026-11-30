@@ -102,7 +102,7 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
             <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               id="name"
-              placeholder="Pratik Sharma"
+              placeholder="Alex Carter"
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="pl-10"
