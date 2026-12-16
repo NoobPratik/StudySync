@@ -12,13 +12,19 @@ export interface PdfStudentMeta {
   usn?: string | null;
 }
 
-export interface ExportPdfOptions {
+export interface ExportConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+  metaLabel?: string | null;
+  renderedHtml?: string | null;
+}
+
+export interface ExportConversationPdfOptions {
   title: string;
   subtitle?: string | null;
   subjectName?: string | null;
   categoryLabel?: string | null;
-  dueDateLabel?: string | null;
-  contentElement: HTMLElement | null;
+  turns: ExportConversationTurn[];
   student?: PdfStudentMeta | null;
   includeStudentHeader?: boolean;
 }
@@ -54,10 +60,27 @@ function collectKatexStyles(): string {
   return chunks.join("\n");
 }
 
-export function exportElementAsPdf(options: ExportPdfOptions): boolean {
-  if (!options.contentElement) return false;
+export interface ExportPdfOptions {
+  title: string;
+  subtitle?: string | null;
+  subjectName?: string | null;
+  categoryLabel?: string | null;
+  dueDateLabel?: string | null;
+  contentElement: HTMLElement | null;
+  student?: PdfStudentMeta | null;
+  includeStudentHeader?: boolean;
+}
 
-  const bodyHtml = options.contentElement.innerHTML;
+function buildPrintableHtml(options: {
+  title: string;
+  subtitle?: string | null;
+  subjectName?: string | null;
+  categoryLabel?: string | null;
+  dueDateLabel?: string | null;
+  bodyHtml: string;
+  student?: PdfStudentMeta | null;
+  includeStudentHeader?: boolean;
+}): string {
   const katexCss = collectKatexStyles();
 
   const s = options.student;
@@ -106,7 +129,7 @@ export function exportElementAsPdf(options: ExportPdfOptions): boolean {
     timeStyle: "short",
   }).format(new Date());
 
-  const html = `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -195,6 +218,52 @@ export function exportElementAsPdf(options: ExportPdfOptions): boolean {
       color: #111827 !important;
       font-size: 10.5pt;
       line-height: 1.6;
+    }
+
+    .chat-turn {
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+
+    .chat-turn:last-child {
+      border-bottom: none;
+      margin-bottom: 0;
+    }
+
+    .chat-turn-user {
+      background: #f5f3ff;
+      border: 1px solid #ddd6fe;
+      border-left: 4px solid #6d28d9;
+      border-radius: 6px;
+      padding: 10px 14px;
+      page-break-inside: avoid;
+    }
+
+    .chat-turn-role {
+      font-size: 8.5pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #5b21b6;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .chat-turn-meta {
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: 0;
+      color: #64748b;
+    }
+
+    .chat-turn-user-text {
+      margin: 0;
+      white-space: pre-wrap;
+      color: #0f172a !important;
+      font-weight: 500;
     }
 
     .doc-body h1 {
@@ -343,7 +412,7 @@ export function exportElementAsPdf(options: ExportPdfOptions): boolean {
   </header>
   ${studentBlockHtml}
   <main class="doc-body">
-    ${bodyHtml}
+    ${options.bodyHtml}
   </main>
   <footer class="doc-footer">
     <span>Generated via StudySync</span>
@@ -351,7 +420,9 @@ export function exportElementAsPdf(options: ExportPdfOptions): boolean {
   </footer>
 </body>
 </html>`;
+}
 
+function printHtmlInIframe(html: string): boolean {
   const iframe = document.createElement("iframe");
   iframe.style.position = "fixed";
   iframe.style.right = "0";
@@ -383,7 +454,60 @@ export function exportElementAsPdf(options: ExportPdfOptions): boolean {
     }
   };
 
-  // Allow styles and math layout to settle before print dialog
   setTimeout(triggerPrint, 250);
   return true;
+}
+
+export function exportElementAsPdf(options: ExportPdfOptions): boolean {
+  if (!options.contentElement) return false;
+  const html = buildPrintableHtml({
+    ...options,
+    bodyHtml: options.contentElement.innerHTML,
+  });
+  return printHtmlInIframe(html);
+}
+
+export function exportConversationAsPdf(
+  options: ExportConversationPdfOptions,
+): boolean {
+  if (!options.turns || options.turns.length === 0) return false;
+
+  const bodyHtml = options.turns
+    .map((turn) => {
+      if (turn.role === "user") {
+        return `<section class="chat-turn chat-turn-user">
+          <div class="chat-turn-role">
+            <span>Student</span>
+            ${turn.metaLabel ? `<span class="chat-turn-meta">${escapeHtml(turn.metaLabel)}</span>` : ""}
+          </div>
+          <p class="chat-turn-user-text">${escapeHtml(turn.content)}</p>
+        </section>`;
+      }
+
+      const contentHtml =
+        turn.renderedHtml && turn.renderedHtml.trim()
+          ? turn.renderedHtml
+          : `<p>${escapeHtml(turn.content).replace(/\n/g, "<br/>")}</p>`;
+
+      return `<section class="chat-turn">
+        <div class="chat-turn-role">
+          <span>AI Tutor</span>
+          ${turn.metaLabel ? `<span class="chat-turn-meta">${escapeHtml(turn.metaLabel)}</span>` : ""}
+        </div>
+        <div>${contentHtml}</div>
+      </section>`;
+    })
+    .join("");
+
+  const html = buildPrintableHtml({
+    title: options.title,
+    subtitle: options.subtitle,
+    subjectName: options.subjectName,
+    categoryLabel: options.categoryLabel,
+    bodyHtml,
+    student: options.student,
+    includeStudentHeader: options.includeStudentHeader,
+  });
+
+  return printHtmlInIframe(html);
 }

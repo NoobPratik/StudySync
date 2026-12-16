@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { motion } from "framer-motion";
 import {
   Bot,
   Send,
@@ -34,14 +35,33 @@ import {
   MessageSquare,
   X,
   BookOpen,
-  Layers,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   Square,
   FileDown,
+  SlidersHorizontal,
+  Paperclip,
+  Upload,
+  FolderOpen,
+  Cpu,
+  KeyRound,
+  Check,
+  Image as ImageIcon,
 } from "lucide-react";
 import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
 import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
-import { exportElementAsPdf, type PdfStudentMeta } from "@/lib/export-pdf";
+import {
+  exportConversationAsPdf,
+  type PdfStudentMeta,
+} from "@/lib/export-pdf";
+import {
+  BUILTIN_AI_PRESETS,
+  formatContextShort,
+  getProviderKeyFromBaseUrl,
+  isCloudProviderUrl,
+  type AiPreset,
+} from "@/lib/ai-presets";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +73,27 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuLabel,
+} from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from "@/components/ui/popover";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { StudioSwitch } from "@/components/ui/studio-controls";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { readSseStream } from "@/lib/sse-client";
@@ -81,6 +122,26 @@ interface SubjectItem {
   modules: ModuleItem[];
 }
 
+interface NoteSummary {
+  id: string;
+  title: string;
+  fileName: string;
+  subjectId: string | null;
+  subject?: { id: string; name: string; code: string | null } | null;
+}
+
+interface ChatAttachment {
+  id: string;
+  kind: "document" | "image" | "note";
+  fileName: string;
+  mimeType?: string;
+  charCount?: number;
+  pageCount?: number | null;
+  extractedText?: string;
+  imageDataUrl?: string;
+  noteId?: string;
+}
+
 interface OpenedNote {
   id: string;
   title: string;
@@ -103,6 +164,12 @@ interface MessageMetadata {
   topicName?: string | null;
   openedNotes?: OpenedNote[];
   webSources?: WebSource[];
+  attachments?: Array<{
+    id: string;
+    kind: string;
+    fileName: string;
+    noteId?: string;
+  }>;
   model?: string;
 }
 
@@ -121,6 +188,7 @@ interface Thread {
   moduleId: string | null;
   topicId: string | null;
   mode: string;
+  attachmentsJson?: string | null;
   subject?: { id: string; name: string; code: string | null; color: string } | null;
   module?: { id: string; name: string; topics: TopicItem[] } | null;
   topic?: { id: string; name: string; isCompleted: boolean; order: number } | null;
@@ -138,6 +206,16 @@ function parseMeta(raw?: string | null): MessageMetadata {
   }
 }
 
+function parseThreadAttachments(raw?: string | null): ChatAttachment[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as unknown;
+    return Array.isArray(arr) ? (arr as ChatAttachment[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function ChatWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -145,6 +223,7 @@ function ChatWorkspace() {
 
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [notesList, setNotesList] = useState<NoteSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>("AUTO");
@@ -154,6 +233,30 @@ function ChatWorkspace() {
   const [input, setInput] = useState("");
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [useThinking, setUseThinking] = useState(false);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+
+  const useThinkingRef = useRef(false);
+  const useWebSearchRef = useRef(false);
+
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [notePickerOpen, setNotePickerOpen] = useState(false);
+  const [noteSearchQuery, setNoteSearchQuery] = useState("");
+  const uploadTargetRef = useRef<{ saveToNotes: boolean }>({ saveToNotes: false });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // AI Presets state
+  const [aiModelName, setAiModelName] = useState<string>("AI Model");
+  const [aiBaseUrl, setAiBaseUrl] = useState<string>("");
+  const [aiContextWindow, setAiContextWindow] = useState<number>(32768);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [savedPresets, setSavedPresets] = useState<AiPreset[]>([]);
+  const [providerKeyStatus, setProviderKeyStatus] = useState<
+    Record<string, { hasKey: boolean; maskedKey: string }>
+  >({});
+  const [switchingPreset, setSwitchingPreset] = useState(false);
+
   const [sending, setSending] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [streamingReply, setStreamingReply] = useState("");
@@ -169,17 +272,39 @@ function ChatWorkspace() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileScopeOpen, setMobileScopeOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<"ROADMAP" | "CHATS">("ROADMAP");
 
+  const elapsed = useElapsedSeconds(sending);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const autoTriggeredRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const [studentMeta, setStudentMeta] = useState<PdfStudentMeta | null>(null);
+
+  // Hydrate persistent preferences (Think, Web, Sidebar collapse)
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       try {
-        const saved = localStorage.getItem("studysync_chat_sidebar_collapsed");
-        if (saved === "true") setSidebarCollapsed(true);
+        const savedCol = localStorage.getItem("studysync_chat_sidebar_collapsed");
+        if (savedCol === "true") setSidebarCollapsed(true);
+
+        const savedThink = localStorage.getItem("studysync_chat_think");
+        if (savedThink === "true") {
+          useThinkingRef.current = true;
+          setUseThinking(true);
+        }
+
+        const savedWeb = localStorage.getItem("studysync_chat_web");
+        if (savedWeb === "true") {
+          useWebSearchRef.current = true;
+          setUseWebSearch(true);
+        }
       } catch {
         // Ignore storage errors
+      } finally {
+        if (active) setPrefsLoaded(true);
       }
     });
     return () => {
@@ -187,7 +312,31 @@ function ChatWorkspace() {
     };
   }, []);
 
-  const toggleSidebarCollapsed = useCallback(() => {
+  const setPersistentThinking = useCallback((next: boolean) => {
+    useThinkingRef.current = next;
+    setUseThinking(next);
+    try {
+      localStorage.setItem("studysync_chat_think", String(next));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const setPersistentWebSearch = useCallback((next: boolean) => {
+    useWebSearchRef.current = next;
+    setUseWebSearch(next);
+    try {
+      localStorage.setItem("studysync_chat_web", String(next));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setMobileDrawerOpen((v) => !v);
+      return;
+    }
     setSidebarCollapsed((prev) => {
       const next = !prev;
       try {
@@ -199,11 +348,22 @@ function ChatWorkspace() {
     });
   }, []);
 
-  const elapsed = useElapsedSeconds(sending);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const autoTriggeredRef = useRef<string | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const [studentMeta, setStudentMeta] = useState<PdfStudentMeta | null>(null);
+  const loadAiConfig = useCallback(async () => {
+    try {
+      const res = await fetch("/api/ai/config");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.config) return;
+      setAiModelName(data.config.model || "AI Model");
+      setAiBaseUrl(data.config.baseUrl || "");
+      setAiContextWindow(data.config.contextWindow || 32768);
+      setActivePresetId(data.config.activePresetId || null);
+      setSavedPresets(data.config.savedPresets || []);
+      setProviderKeyStatus(data.config.providerKeyStatus || {});
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   const stopGeneration = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -219,14 +379,19 @@ function ChatWorkspace() {
       fetch("/api/ai/chat"),
       fetch("/api/subjects"),
       fetch("/api/profile"),
+      fetch("/api/notes"),
     ])
-      .then(async ([cRes, sRes, pRes]) => {
+      .then(async ([cRes, sRes, pRes, nRes]) => {
         if (!active) return;
         let loadedSubjects: SubjectItem[] = [];
         if (sRes.ok) {
           const sJson = await sRes.json();
           loadedSubjects = sJson.subjects || [];
           setSubjects(loadedSubjects);
+        }
+        if (nRes.ok) {
+          const nJson = await nRes.json();
+          setNotesList(nJson.notes || []);
         }
         if (pRes.ok) {
           const pJson = await pRes.json();
@@ -268,10 +433,17 @@ function ChatWorkspace() {
         if (active) setLoading(false);
       });
 
+    queueMicrotask(() => {
+      if (active) loadAiConfig();
+    });
+    const onAiUpdated = () => loadAiConfig();
+    window.addEventListener("ai-config-updated", onAiUpdated);
+
     return () => {
       active = false;
+      window.removeEventListener("ai-config-updated", onAiUpdated);
     };
-  }, [searchParams]);
+  }, [searchParams, loadAiConfig]);
 
   // Lock body scroll when fullscreen is active
   useEffect(() => {
@@ -288,9 +460,22 @@ function ChatWorkspace() {
     };
   }, [isFullscreen]);
 
+  // Auto-resize composer textarea cleanly
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [input]);
+
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) || null,
     [threads, activeThreadId],
+  );
+
+  const threadAttachments = useMemo(
+    () => parseThreadAttachments(activeThread?.attachmentsJson),
+    [activeThread?.attachmentsJson],
   );
 
   const selectedSubject = useMemo(
@@ -338,14 +523,146 @@ function ChatWorkspace() {
         .find((t) => !t.isCompleted);
       if (after) return after;
     }
-    return selectedModule.topics.find(
-      (t) => !t.isCompleted && t.id !== selectedTopic?.id,
-    ) || nextTopicInModule;
+    return (
+      selectedModule.topics.find(
+        (t) => !t.isCompleted && t.id !== selectedTopic?.id,
+      ) || nextTopicInModule
+    );
   }, [selectedModule, activeTopicIndex, selectedTopic, nextTopicInModule]);
+
+  const activePresetLabel = useMemo(() => {
+    const all = [...savedPresets, ...BUILTIN_AI_PRESETS];
+    const matched =
+      (activePresetId ? all.find((p) => p.id === activePresetId) : null) ||
+      all.find((p) => p.baseUrl === aiBaseUrl && p.model === aiModelName);
+    if (matched) return matched.name;
+    return aiModelName;
+  }, [savedPresets, activePresetId, aiBaseUrl, aiModelName]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeThread?.messages.length, sending, streamingReply]);
+
+  const handleApplyPreset = useCallback(
+    async (preset: AiPreset) => {
+      if (switchingPreset) return;
+      setSwitchingPreset(true);
+      try {
+        const res = await fetch("/api/ai/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "apply_preset", presetId: preset.id }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "Failed to switch preset");
+        if (json.config) {
+          setAiModelName(json.config.model || preset.model);
+          setAiBaseUrl(json.config.baseUrl || preset.baseUrl);
+          setAiContextWindow(json.config.contextWindow || preset.contextWindow);
+          setActivePresetId(json.config.activePresetId || preset.id);
+          setSavedPresets(json.config.savedPresets || []);
+          setProviderKeyStatus(json.config.providerKeyStatus || {});
+        }
+        window.dispatchEvent(new CustomEvent("ai-config-updated"));
+        if (json.needsApiKey) {
+          toast.warning(
+            `${preset.name} selected — add your API key in AI Settings to send requests.`,
+            {
+              action: {
+                label: "Open Settings",
+                onClick: () => router.push("/settings?section=ai"),
+              },
+            },
+          );
+        } else {
+          toast.success(`Switched to ${preset.name}`);
+        }
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Could not switch AI preset",
+        );
+      } finally {
+        setSwitchingPreset(false);
+      }
+    },
+    [switchingPreset, router],
+  );
+
+  const handleFileUpload = useCallback(
+    async (files: FileList | null) => {
+      if (!files || files.length === 0) return;
+      const saveToNotes = uploadTargetRef.current.saveToNotes;
+      setUploadingAttachment(true);
+      try {
+        for (const file of Array.from(files).slice(0, 4)) {
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("saveToNotes", String(saveToNotes));
+          if (selectedSubjectId !== "AUTO") {
+            fd.append("subjectId", selectedSubjectId);
+          }
+
+          const res = await fetch("/api/ai/chat/attachments", {
+            method: "POST",
+            body: fd,
+          });
+          const json = await res.json();
+          if (!res.ok) {
+            toast.error(json.error || `Failed to attach ${file.name}`);
+            continue;
+          }
+          if (json.attachment) {
+            setPendingAttachments((prev) => [...prev.slice(-7), json.attachment]);
+            if (saveToNotes && json.attachment.noteId) {
+              fetch("/api/notes")
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => d?.notes && setNotesList(d.notes))
+                .catch(() => {});
+              toast.success(`Saved & attached "${file.name}"`);
+            } else {
+              toast.success(`Attached "${file.name}"`);
+            }
+          }
+        }
+      } catch {
+        toast.error("Failed to process attachment");
+      } finally {
+        setUploadingAttachment(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      }
+    },
+    [selectedSubjectId],
+  );
+
+  const removeThreadAttachment = useCallback(
+    async (attId: string) => {
+      if (!activeThread) return;
+      const next = threadAttachments.filter((a) => a.id !== attId);
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === activeThread.id
+            ? {
+                ...t,
+                attachmentsJson: next.length > 0 ? JSON.stringify(next) : null,
+              }
+            : t,
+        ),
+      );
+      try {
+        await fetch("/api/ai/chat", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            threadId: activeThread.id,
+            attachments: next,
+          }),
+        });
+      } catch {
+        toast.error("Failed to remove attachment");
+      }
+    },
+    [activeThread, threadAttachments],
+  );
 
   const sendTutorRequest = useCallback(
     async (opts: {
@@ -379,7 +696,10 @@ function ChatWorkspace() {
             : null;
 
       const content = (opts.message ?? input).trim();
-      if (opts.action === "chat" && !content) return;
+      const attachmentsToSend = [...pendingAttachments];
+      if (opts.action === "chat" && !content && attachmentsToSend.length === 0) {
+        return;
+      }
 
       const activeThreadObj = threads.find((t) => t.id === activeThreadId) || null;
       const switchedAwayFromThreadTopic = Boolean(
@@ -405,7 +725,8 @@ function ChatWorkspace() {
               ? "Preparing check-for-understanding quiz..."
               : opts.action === "mock"
                 ? "Generating exam mock questions..."
-                : content);
+                : content ||
+                  `Attached: ${attachmentsToSend.map((a) => a.fileName).join(", ")}`);
 
       setPendingPrompt(pendingLabel);
       setStreamingReply("");
@@ -415,6 +736,7 @@ function ChatWorkspace() {
       setLastWebSources([]);
       setSending(true);
       if (opts.action === "chat" && !opts.message) setInput("");
+      if (attachmentsToSend.length > 0) setPendingAttachments([]);
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -431,8 +753,9 @@ function ChatWorkspace() {
             topicId: resolvedTop,
             action: opts.action,
             message: content,
-            useWebSearch,
-            think: useThinking,
+            attachments: attachmentsToSend,
+            useWebSearch: useWebSearchRef.current,
+            think: useThinkingRef.current,
             stream: true,
           }),
         });
@@ -512,16 +835,15 @@ function ChatWorkspace() {
       selectedModuleId,
       selectedTopicId,
       input,
+      pendingAttachments,
       threads,
       activeThreadId,
-      useWebSearch,
-      useThinking,
     ],
   );
 
   // Handle incoming ?study=1&subjectId=...&moduleId=...&topicId=... from /progress
   useEffect(() => {
-    if (loading) return;
+    if (loading || !prefsLoaded) return;
     const isStudy = searchParams.get("study") === "1";
     const sId = searchParams.get("subjectId");
     const mId = searchParams.get("moduleId");
@@ -562,7 +884,6 @@ function ChatWorkspace() {
       return () => clearTimeout(timer);
     }
 
-    // Legacy ?auto=1 fallback
     if (auto === "1" && topicName) {
       const sig = `legacy|${topicName}`;
       if (autoTriggeredRef.current === sig) return;
@@ -578,10 +899,11 @@ function ChatWorkspace() {
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [loading, searchParams, subjects, sendTutorRequest, router]);
+  }, [loading, prefsLoaded, searchParams, subjects, sendTutorRequest, router]);
 
   function startNewChat() {
     setActiveThreadId(null);
+    setPendingAttachments([]);
     setLastOpenedNotes([]);
     setLastWebSources([]);
     setMobileDrawerOpen(false);
@@ -592,6 +914,7 @@ function ChatWorkspace() {
     setSelectedSubjectId(t.subjectId || "AUTO");
     setSelectedModuleId(t.moduleId || "NONE");
     setSelectedTopicId(t.topicId || "NONE");
+    setPendingAttachments([]);
     setLastOpenedNotes([]);
     setLastWebSources([]);
     setMobileDrawerOpen(false);
@@ -644,7 +967,9 @@ function ChatWorkspace() {
 
     const nextTarget = nextUncompletedTopic;
     if (nextTarget && nextTarget.id !== selectedTopic.id) {
-      toast.success(`Completed "${selectedTopic.name}" — starting new chat for "${nextTarget.name}"`);
+      toast.success(
+        `Completed "${selectedTopic.name}" — starting new chat for "${nextTarget.name}"`,
+      );
       setSelectedTopicId(nextTarget.id);
       await sendTutorRequest({
         action: "explain",
@@ -730,7 +1055,42 @@ function ChatWorkspace() {
     }
   }
 
-  // Quick-launch targets for empty state (first uncompleted topic per subject)
+  function handleExportFullConversationPdf() {
+    const msgs = activeThread?.messages || [];
+    if (msgs.length === 0) return;
+
+    const turns = msgs.map((m) => {
+      const meta = parseMeta(m.metadata);
+      const renderedEl =
+        m.role === "assistant"
+          ? document.querySelector<HTMLElement>(
+              `[data-chat-md="${CSS.escape(m.id)}"]`,
+            )
+          : null;
+      const metaParts = [meta.topicName, meta.model].filter(Boolean);
+      return {
+        role: m.role,
+        content: m.content,
+        metaLabel: metaParts.length > 0 ? metaParts.join(" • ") : null,
+        renderedHtml: renderedEl?.innerHTML || null,
+      };
+    });
+
+    const ok = exportConversationAsPdf({
+      title:
+        selectedTopic?.name ||
+        activeThread?.title ||
+        "AI Tutor Study Session",
+      subtitle: selectedModule?.name || null,
+      subjectName: selectedSubject?.name || null,
+      categoryLabel: `AI Tutor Conversation (${turns.length} messages)`,
+      turns,
+      student: studentMeta,
+      includeStudentHeader: true,
+    });
+    if (!ok) toast.error("Could not prepare PDF print view");
+  }
+
   const quickContinueTargets = useMemo(() => {
     const items: Array<{
       subject: SubjectItem;
@@ -765,9 +1125,32 @@ function ChatWorkspace() {
     return threads.filter((t) => t.topicId === selectedTopic.id);
   }, [threads, selectedTopic]);
 
+  const filteredNotesForPicker = useMemo(() => {
+    const q = noteSearchQuery.trim().toLowerCase();
+    const scoped =
+      selectedSubjectId !== "AUTO"
+        ? notesList.filter((n) => n.subjectId === selectedSubjectId)
+        : notesList;
+    const pool = scoped.length > 0 ? scoped : notesList;
+    if (!q) return pool;
+    return pool.filter(
+      (n) =>
+        n.title.toLowerCase().includes(q) ||
+        n.fileName.toLowerCase().includes(q),
+    );
+  }, [notesList, selectedSubjectId, noteSearchQuery]);
+
+  const allDisplayPresets = useMemo(
+    () => [
+      ...savedPresets.map((p) => ({ ...p, group: "saved" as const })),
+      ...BUILTIN_AI_PRESETS.map((p) => ({ ...p, group: "builtin" as const })),
+    ],
+    [savedPresets],
+  );
+
   const sidebarContent = (
     <div className="flex flex-col h-full min-h-0">
-      <div className="p-3 border-b border-glass-border/60 flex items-center justify-between gap-1.5">
+      <div className="p-2.5 border-b border-glass-border/50 flex items-center justify-between gap-1.5">
         <div className="flex items-center rounded-lg bg-muted/60 p-0.5 flex-1">
           <button
             type="button"
@@ -803,26 +1186,17 @@ function ChatWorkspace() {
         >
           <Plus className="h-4 w-4" />
         </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="hidden lg:inline-flex h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-          onClick={toggleSidebarCollapsed}
-          title="Collapse sidebar"
-        >
-          <PanelLeftClose className="h-4 w-4" />
-        </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-1.5 min-h-0">
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-1 min-h-0">
         {sidebarTab === "ROADMAP" ? (
           selectedModule ? (
             <>
-              <div className="px-1 pb-2 border-b border-glass-border/40 mb-2">
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+              <div className="px-1 pb-2 border-b border-glass-border/40 mb-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground truncate">
                   {selectedSubject?.name}
                 </p>
-                <p className="text-xs font-semibold text-foreground mt-0.5">
+                <p className="text-xs font-semibold text-foreground mt-0.5 truncate">
                   {selectedModule.name}
                 </p>
               </div>
@@ -838,7 +1212,7 @@ function ChatWorkspace() {
                     <div
                       key={t.id}
                       className={cn(
-                        "flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs border transition-colors",
+                        "flex items-start gap-2 rounded-lg px-2 py-1.5 text-xs border transition-colors",
                         isActive
                           ? "bg-primary/15 border-primary/40 text-foreground"
                           : t.isCompleted
@@ -887,7 +1261,7 @@ function ChatWorkspace() {
                               ? "text-primary"
                               : "text-muted-foreground hover:text-primary",
                           )}
-                          title="Open existing chat for this topic to relearn"
+                          title="Open existing chat for this topic"
                         >
                           <MessageSquare className="h-3.5 w-3.5" />
                         </button>
@@ -900,11 +1274,11 @@ function ChatWorkspace() {
           ) : (
             <div className="space-y-3 px-1 py-2">
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Pick a Subject &amp; Module above (or click{" "}
+                Pick a Subject &amp; Module (or launch from{" "}
                 <Link href="/progress" className="text-primary underline">
-                  Explain in Progress
+                  Syllabus
                 </Link>
-                ) to view its sequential topic roadmap.
+                ) to browse sequential topics.
               </p>
               {subjects.map((s) => (
                 <div key={s.id} className="space-y-1">
@@ -983,6 +1357,152 @@ function ChatWorkspace() {
 
   const messages = activeThread?.messages || [];
 
+  const renderScopeSelects = (compact = false) => (
+    <div
+      className={cn(
+        "flex items-center gap-1.5 min-w-0",
+        compact ? "flex-wrap" : "flex-nowrap",
+      )}
+    >
+      <Select
+        value={selectedSubjectId}
+        onValueChange={(val) => {
+          setSelectedSubjectId(val);
+          setSelectedModuleId("NONE");
+          setSelectedTopicId("NONE");
+          if (
+            activeThread &&
+            activeThread.subjectId !== (val === "AUTO" ? null : val)
+          ) {
+            setActiveThreadId(null);
+          }
+        }}
+      >
+        <SelectTrigger
+          className={cn(
+            "h-7 text-xs bg-white/[0.04] border-white/[0.08] px-2.5",
+            compact ? "min-w-[120px] flex-1" : "w-[140px] xl:w-[175px]",
+          )}
+        >
+          <SelectValue placeholder="Subject" />
+        </SelectTrigger>
+        <SelectContent className="z-[80]">
+          <SelectItem value="AUTO">Auto Subject</SelectItem>
+          {subjects.map((s) => (
+            <SelectItem key={s.id} value={s.id}>
+              {s.code ? `${s.code} — ` : ""}
+              {s.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {selectedSubject && selectedSubject.modules.length > 0 && (
+        <Select
+          value={selectedModuleId}
+          onValueChange={(val) => {
+            setSelectedModuleId(val);
+            setSelectedTopicId("NONE");
+            if (val !== "NONE") setSidebarTab("ROADMAP");
+            if (
+              activeThread &&
+              activeThread.moduleId !== (val === "NONE" ? null : val)
+            ) {
+              setActiveThreadId(null);
+            }
+          }}
+        >
+          <SelectTrigger
+            className={cn(
+              "h-7 text-xs bg-white/[0.04] border-white/[0.08] px-2.5",
+              compact ? "min-w-[120px] flex-1" : "w-[145px] xl:w-[180px]",
+            )}
+          >
+            <SelectValue placeholder="Module" />
+          </SelectTrigger>
+          <SelectContent className="z-[80]">
+            <SelectItem value="NONE">All Modules</SelectItem>
+            {selectedSubject.modules.map((m) => (
+              <SelectItem key={m.id} value={m.id}>
+                {m.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+
+      {selectedModule && selectedModule.topics.length > 0 && (
+        <Select
+          value={selectedTopicId}
+          onValueChange={(val) => {
+            setSelectedTopicId(val);
+            const nextTopId = val === "NONE" ? null : val;
+            if (activeThread && (activeThread.topicId || null) !== nextTopId) {
+              setActiveThreadId(null);
+            }
+          }}
+        >
+          <SelectTrigger
+            className={cn(
+              "h-7 text-xs bg-white/[0.04] border-white/[0.08] px-2.5",
+              compact ? "w-full" : "w-[165px] xl:w-[215px]",
+            )}
+          >
+            <SelectValue placeholder="Topic..." />
+          </SelectTrigger>
+          <SelectContent className="z-[80]">
+            <SelectItem value="NONE">Module Overview</SelectItem>
+            {selectedModule.topics.map((t, idx) => (
+              <SelectItem key={t.id} value={t.id}>
+                {idx + 1}. {t.name} {t.isCompleted ? "✓" : ""}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+
+      {selectedTopic && (
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs border-white/[0.1] bg-white/[0.03]"
+            disabled={sending}
+            onClick={() =>
+              sendTutorRequest({
+                action: "explain",
+                topicId: selectedTopic.id,
+                displayLabel: `Explain: ${selectedTopic.name}`,
+              })
+            }
+            title="Explain selected topic"
+          >
+            <Sparkles className="h-3 w-3 text-primary" />
+            <span>Explain</span>
+          </Button>
+          <button
+            type="button"
+            onClick={() => toggleTopicDone(selectedTopic)}
+            className={cn(
+              "h-7 px-2 rounded-md text-xs font-medium border inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors",
+              selectedTopic.isCompleted
+                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
+                : "border-white/[0.1] text-muted-foreground hover:text-foreground",
+            )}
+            title="Toggle topic completion"
+          >
+            {selectedTopic.isCompleted ? (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            ) : (
+              <Circle className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   if (aiStatusLoaded && !aiEnabled) {
     return (
       <div className="studio-shell max-w-xl mx-auto mt-10 p-8 text-center space-y-3">
@@ -1007,254 +1527,179 @@ function ChatWorkspace() {
           : "flex flex-col h-[calc(100dvh-5rem)] md:h-[calc(100dvh-4.5rem)] -mx-2 sm:mx-0",
       )}
     >
-      {/* Top Bar (Compact & Mobile-Friendly) */}
-      <div
+      {/* Hidden File Input for Attachments */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.c,.cpp,.py,.ts,.js,.odt,.rtf,.png,.jpg,.jpeg,.webp,.gif"
+        className="hidden"
+        onChange={(e) => handleFileUpload(e.target.files)}
+      />
+
+      {/* Single Ultra-Slim Top Header Bar */}
+      <header
         className={cn(
-          "flex flex-wrap items-center justify-between gap-2 border-b border-glass-border/70 bg-background/95 backdrop-blur-md px-3 py-2.5 shrink-0",
+          "flex items-center justify-between gap-2 border-b border-glass-border/60 bg-background/95 backdrop-blur-md px-2.5 sm:px-3 h-12 shrink-0",
           !isFullscreen && "rounded-t-2xl border-x border-t",
         )}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {/* ONE unified sidebar toggle button */}
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="h-8 w-8 lg:hidden shrink-0"
-            onClick={() => setMobileDrawerOpen(true)}
-            title="Open Roadmap & Chats"
+            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+            onClick={toggleSidebar}
+            title={
+              sidebarCollapsed
+                ? "Expand Topics & Chats sidebar"
+                : "Collapse Topics & Chats sidebar"
+            }
           >
-            <PanelLeft className="h-4 w-4" />
+            <span className="lg:hidden">
+              <PanelLeft className="h-4 w-4" />
+            </span>
+            <span className="hidden lg:inline-flex">
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </span>
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0"
-            onClick={toggleSidebarCollapsed}
-            title={sidebarCollapsed ? "Show Topics & Chats sidebar" : "Collapse Topics & Chats sidebar"}
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </Button>
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="h-7 w-7 rounded-lg bg-primary/20 flex items-center justify-center shrink-0">
-              <Bot className="h-4 w-4 text-primary" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-sm font-semibold leading-tight truncate">
-                Course AI Tutor
-              </h1>
-              <p className="text-[11px] text-muted-foreground truncate">
-                {selectedTopic
-                  ? `${selectedModule?.name || ""} • Topic ${activeTopicIndex + 1}/${selectedModule?.topics.length || 0}`
-                  : selectedSubject
-                    ? `Grounded in ${selectedSubject.name} notes`
-                    : "Strictly grounded in your uploaded PDFs & syllabus"}
-              </p>
-            </div>
+
+          {/* Desktop inline scope selectors inside the same single top bar */}
+          <div className="hidden md:flex items-center gap-2 min-w-0 flex-1">
+            {renderScopeSelects(false)}
+          </div>
+
+          {/* Mobile compact scope trigger */}
+          <div className="flex md:hidden items-center gap-1.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setMobileScopeOpen((v) => !v)}
+              className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 h-7 text-xs text-foreground truncate max-w-full cursor-pointer"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span className="truncate">
+                {selectedTopic?.name ||
+                  selectedModule?.name ||
+                  selectedSubject?.name ||
+                  "Select Course Scope"}
+              </span>
+              <ChevronDown
+                className={cn(
+                  "h-3 w-3 shrink-0 text-muted-foreground transition-transform",
+                  mobileScopeOpen && "rotate-180",
+                )}
+              />
+            </button>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <AiLogsButton
-            size="sm"
-            variant="outline"
-            className="h-8 px-2.5 text-xs"
-          />
+          {messages.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
+              onClick={handleExportFullConversationPdf}
+              title="Export entire conversation to PDF"
+            >
+              <FileDown className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">Export PDF</span>
+            </Button>
+          )}
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
-            className="h-8 px-2.5 text-xs"
+            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
             onClick={startNewChat}
+            title="Start new chat"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">New</span>
           </Button>
           <Button
             type="button"
-            variant={isFullscreen ? "glow" : "outline"}
+            variant={isFullscreen ? "glow" : "ghost"}
             size="sm"
-            className="h-8 px-2.5 text-xs"
+            className="h-7 px-2 text-xs gap-1"
             onClick={() => setIsFullscreen((v) => !v)}
-            title={isFullscreen ? "Exit fullscreen" : "Fullscreen ChatGPT view"}
+            title={isFullscreen ? "Exit fullscreen" : "Fullscreen view"}
           >
             {isFullscreen ? (
               <>
                 <Minimize2 className="h-3.5 w-3.5" />
-                <span>Exit Full</span>
+                <span className="hidden sm:inline">Exit Full</span>
               </>
             ) : (
               <>
                 <Maximize2 className="h-3.5 w-3.5" />
-                <span>Fullscreen</span>
+                <span className="hidden sm:inline">Fullscreen</span>
               </>
             )}
           </Button>
         </div>
-      </div>
+      </header>
 
-      {/* Course Scope Selector Strip */}
-      <div
-        className={cn(
-          "flex flex-wrap items-center gap-2 px-3 py-2 border-b border-glass-border/50 bg-muted/25 shrink-0",
-          !isFullscreen && "border-x",
-        )}
-      >
-        <div className="flex items-center gap-1.5 min-w-[140px] flex-1 sm:flex-initial">
-          <BookOpen className="h-3.5 w-3.5 text-primary shrink-0" />
-          <Select
-            value={selectedSubjectId}
-            onValueChange={(val) => {
-              setSelectedSubjectId(val);
-              setSelectedModuleId("NONE");
-              setSelectedTopicId("NONE");
-              if (activeThread && activeThread.subjectId !== (val === "AUTO" ? null : val)) {
-                setActiveThreadId(null);
-              }
-            }}
-          >
-            <SelectTrigger className="h-8 text-xs min-w-[130px] sm:w-[190px]">
-              <SelectValue placeholder="Subject (Auto)" />
-            </SelectTrigger>
-            <SelectContent className="z-[60]">
-              <SelectItem value="AUTO">Auto-detect Subject</SelectItem>
-              {subjects.map((s) => (
-                <SelectItem key={s.id} value={s.id}>
-                  {s.code ? `${s.code} — ` : ""}
-                  {s.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      {/* Mobile collapsible scope panel (hidden on desktop) */}
+      {mobileScopeOpen && (
+        <div
+          className={cn(
+            "md:hidden border-b border-glass-border/50 bg-muted/30 px-3 py-2 shrink-0",
+            !isFullscreen && "border-x",
+          )}
+        >
+          {renderScopeSelects(true)}
         </div>
+      )}
 
-        {selectedSubject && selectedSubject.modules.length > 0 && (
-          <div className="flex items-center gap-1.5 min-w-[140px] flex-1 sm:flex-initial">
-            <Layers className="h-3.5 w-3.5 text-accent shrink-0" />
-            <Select
-              value={selectedModuleId}
-              onValueChange={(val) => {
-                setSelectedModuleId(val);
-                setSelectedTopicId("NONE");
-                if (val !== "NONE") setSidebarTab("ROADMAP");
-                if (activeThread && activeThread.moduleId !== (val === "NONE" ? null : val)) {
-                  setActiveThreadId(null);
-                }
-              }}
-            >
-              <SelectTrigger className="h-8 text-xs min-w-[130px] sm:w-[210px]">
-                <SelectValue placeholder="All Modules" />
-              </SelectTrigger>
-              <SelectContent className="z-[60]">
-                <SelectItem value="NONE">All Modules</SelectItem>
-                {selectedSubject.modules.map((m) => (
-                  <SelectItem key={m.id} value={m.id}>
-                    {m.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-
-        {selectedModule && selectedModule.topics.length > 0 && (
-          <div className="flex items-center gap-1.5 w-full sm:w-auto sm:flex-1 min-w-0">
-            <Select
-              value={selectedTopicId}
-              onValueChange={(val) => {
-                setSelectedTopicId(val);
-                const nextTopId = val === "NONE" ? null : val;
-                if (activeThread && (activeThread.topicId || null) !== nextTopId) {
-                  setActiveThreadId(null);
-                }
-              }}
-            >
-              <SelectTrigger className="h-8 text-xs w-full sm:max-w-[260px]">
-                <SelectValue placeholder="Select Topic..." />
-              </SelectTrigger>
-              <SelectContent className="z-[60]">
-                <SelectItem value="NONE">Module Overview / Free Q&amp;A</SelectItem>
-                {selectedModule.topics.map((t, idx) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    {idx + 1}. {t.name} {t.isCompleted ? "✓" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {selectedTopic && (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-8 px-2.5 text-xs shrink-0"
-                  disabled={sending}
-                  onClick={() =>
-                    sendTutorRequest({
-                      action: "explain",
-                      topicId: selectedTopic.id,
-                      displayLabel: `Explain: ${selectedTopic.name}`,
-                    })
-                  }
-                >
-                  <Sparkles className="h-3 w-3 text-primary" />
-                  <span className="hidden sm:inline">Explain</span>
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => toggleTopicDone(selectedTopic)}
-                  className={cn(
-                    "h-8 px-2.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors",
-                    selectedTopic.isCompleted
-                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
-                      : "border-glass-border text-muted-foreground hover:text-foreground",
-                  )}
-                  title="Toggle topic completion"
-                >
-                  {selectedTopic.isCompleted ? (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <Circle className="h-3.5 w-3.5" />
-                  )}
-                  <span className="hidden md:inline">
-                    {selectedTopic.isCompleted ? "Done" : "Mark Done"}
-                  </span>
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Main Split Workspace (Desktop Sidebar + Chat Stream) */}
+      {/* Main Split Workspace */}
       <div
         className={cn(
           "flex flex-1 min-h-0 overflow-hidden",
-          !isFullscreen && "border-x border-b border-glass-border/70 rounded-b-2xl bg-card/30",
+          !isFullscreen &&
+            "border-x border-b border-glass-border/70 rounded-b-2xl bg-card/30",
         )}
       >
-        {/* Desktop Collapsible Sidebar */}
-        {!sidebarCollapsed && (
-          <aside className="hidden lg:flex w-72 shrink-0 flex-col border-r border-glass-border/60 bg-muted/20 min-h-0">
+        {/* Desktop Smooth Animated Collapsible Sidebar */}
+        <motion.aside
+          initial={false}
+          animate={{
+            width: sidebarCollapsed ? 0 : 280,
+            opacity: sidebarCollapsed ? 0 : 1,
+          }}
+          transition={{ duration: 0.22, ease: [0.4, 0, 0.2, 1] }}
+          className={cn(
+            "hidden lg:flex shrink-0 flex-col overflow-hidden min-h-0 bg-muted/20 border-glass-border/60",
+            sidebarCollapsed ? "border-r-0 pointer-events-none" : "border-r",
+          )}
+        >
+          <div className="w-[280px] flex flex-col h-full min-h-0">
             {sidebarContent}
-          </aside>
-        )}
+          </div>
+        </motion.aside>
 
-        {/* Mobile Drawer for Roadmap & Chats */}
+        {/* Mobile Drawer */}
         {mobileDrawerOpen && (
           <div className="lg:hidden fixed inset-0 z-[60] flex">
             <div
               className="fixed inset-0 bg-black/60 backdrop-blur-sm"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <div className="relative z-10 w-[84vw] max-w-[320px] h-full bg-sidebar border-r border-sidebar-border flex flex-col">
+            <motion.div
+              initial={{ x: -300 }}
+              animate={{ x: 0 }}
+              transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
+              className="relative z-10 w-[84vw] max-w-[300px] h-full bg-sidebar border-r border-sidebar-border flex flex-col"
+            >
               <div className="flex items-center justify-between px-3 py-2.5 border-b border-sidebar-border">
-                <span className="text-xs font-semibold">Study Navigator</span>
+                <span className="text-xs font-semibold">Topics &amp; Chats</span>
                 <button
                   type="button"
                   onClick={() => setMobileDrawerOpen(false)}
@@ -1264,37 +1709,41 @@ function ChatWorkspace() {
                 </button>
               </div>
               <div className="flex-1 min-h-0">{sidebarContent}</div>
-            </div>
+            </motion.div>
           </div>
         )}
 
-        {/* Chat Area */}
+        {/* Chat Stream + Sleek Composer */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-background/40">
           {/* Scrollable Messages */}
-          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-4">
+          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-5">
             {messages.length === 0 && !pendingPrompt ? (
               <div className="h-full flex flex-col items-center justify-center text-center space-y-5 max-w-xl mx-auto px-2">
-                <div className="h-14 w-14 rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center">
-                  <Bot className="h-7 w-7 text-primary" />
+                <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center">
+                  <Bot className="h-6 w-6 text-primary" />
                 </div>
                 <div className="space-y-1.5">
                   <h2 className="text-lg font-semibold">
-                    {selectedTopic ? selectedTopic.name : "Syllabus-Grounded Study Tutor"}
+                    {selectedTopic
+                      ? selectedTopic.name
+                      : "Syllabus-Grounded Study Tutor"}
                   </h2>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Answers strictly from your uploaded PDFs &amp; course notes — no
-                    off-syllabus fluff. Pick a topic from{" "}
+                    Answers strictly from your uploaded PDFs, attached files &amp;
+                    syllabus. Pick a topic from{" "}
                     <Link href="/progress" className="text-primary underline">
-                      Progress
+                      Syllabus
                     </Link>{" "}
-                    or resume below.
+                    or start below.
                   </p>
                 </div>
 
                 {selectedTopic && existingThreadsForSelectedTopic.length > 0 && (
                   <div className="w-full space-y-1.5 text-left">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Previous Chat{existingThreadsForSelectedTopic.length > 1 ? "s" : ""} For This Topic
+                      Previous Chat
+                      {existingThreadsForSelectedTopic.length > 1 ? "s" : ""} For
+                      This Topic
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {existingThreadsForSelectedTopic.slice(0, 3).map((t) => (
@@ -1383,7 +1832,7 @@ function ChatWorkspace() {
                   const meta = parseMeta(m.metadata);
                   const isLastAssistant =
                     m.role === "assistant" && idx === messages.length - 1;
-                  const notesList =
+                  const notesUsed =
                     meta.openedNotes && meta.openedNotes.length > 0
                       ? meta.openedNotes
                       : isLastAssistant
@@ -1397,77 +1846,81 @@ function ChatWorkspace() {
                         : [];
 
                   return (
-                    <div key={m.id} className="space-y-2 max-w-4xl mx-auto">
-                      <div
-                        className={cn(
-                          "flex items-start gap-2.5 sm:gap-3",
-                          m.role === "user" ? "justify-end" : "justify-start",
-                        )}
-                      >
-                        {m.role === "assistant" && (
-                          <div className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg bg-primary/20 flex items-center justify-center shrink-0 mt-0.5">
-                            <Bot className="h-4 w-4 text-primary" />
-                          </div>
-                        )}
-                        <div
-                          className={cn(
-                            "rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 text-sm min-w-0",
-                            m.role === "user"
-                              ? "max-w-[88%] sm:max-w-[78%] bg-primary text-white"
-                              : "flex-1 max-w-full sm:max-w-[90%] border border-glass-border bg-muted/45 text-foreground",
-                          )}
-                        >
-                          {m.role === "user" ? (
+                    <div key={m.id} className="space-y-2 max-w-3xl mx-auto">
+                      {m.role === "user" ? (
+                        <div className="flex items-start gap-2.5 justify-end">
+                          <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm bg-primary text-white space-y-1.5">
+                            {meta.attachments && meta.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {meta.attachments.map((att) => (
+                                  <span
+                                    key={att.id}
+                                    className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[11px]"
+                                  >
+                                    {att.kind === "image" ? (
+                                      <ImageIcon className="h-3 w-3" />
+                                    ) : (
+                                      <FileText className="h-3 w-3" />
+                                    )}
+                                    <span className="truncate max-w-[160px]">
+                                      {att.fileName}
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             <p className="whitespace-pre-wrap break-words">
                               {m.content}
                             </p>
-                          ) : (
-                            <>
-                              {meta.topicName && (
-                                <div className="flex items-center gap-1.5 flex-wrap pb-2 mb-2 border-b border-glass-border/40 text-[11px] text-muted-foreground">
+                          </div>
+                          <div className="h-7 w-7 rounded-lg bg-secondary/20 flex items-center justify-center shrink-0 mt-0.5">
+                            <User className="h-3.5 w-3.5 text-secondary" />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start gap-2.5 sm:gap-3 justify-start">
+                          <div className="h-7 w-7 rounded-lg bg-primary/15 border border-primary/25 flex items-center justify-center shrink-0 mt-0.5">
+                            <Bot className="h-3.5 w-3.5 text-primary" />
+                          </div>
+                          <div className="flex-1 min-w-0 text-sm text-foreground space-y-2">
+                            {(meta.topicName || meta.model) && (
+                              <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-muted-foreground">
+                                {meta.topicName && (
                                   <Badge
                                     variant="outline"
-                                    className="text-[10px] border-primary/40 text-primary"
+                                    className="text-[10px] border-primary/35 text-primary py-0 h-5"
                                   >
                                     {meta.topicName}
                                   </Badge>
-                                  {meta.moduleName && (
-                                    <span className="truncate">
-                                      {meta.moduleName}
-                                    </span>
-                                  )}
-                                  {meta.model && (
-                                    <span className="ml-auto font-mono text-[10px] opacity-70">
-                                      {meta.model}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                              <div data-chat-md={m.id}>
-                                <MarkdownRenderer content={m.content} />
+                                )}
+                                {meta.moduleName && (
+                                  <span className="truncate">{meta.moduleName}</span>
+                                )}
+                                {meta.model && (
+                                  <span className="ml-auto font-mono text-[10px] opacity-65">
+                                    {meta.model}
+                                  </span>
+                                )}
                               </div>
-                            </>
-                          )}
-                        </div>
-                        {m.role === "user" && (
-                          <div className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg bg-secondary/20 flex items-center justify-center shrink-0 mt-0.5">
-                            <User className="h-4 w-4 text-secondary" />
+                            )}
+                            <div data-chat-md={m.id}>
+                              <MarkdownRenderer content={m.content} />
+                            </div>
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
 
-                      {/* Grounded Sources Row */}
                       {m.role === "assistant" &&
-                        (notesList.length > 0 || webList.length > 0) && (
-                          <div className="pl-9 sm:pl-11 flex items-center gap-1.5 flex-wrap">
-                            {notesList.map((n) => (
+                        (notesUsed.length > 0 || webList.length > 0) && (
+                          <div className="pl-9 sm:pl-10 flex items-center gap-1.5 flex-wrap">
+                            {notesUsed.map((n) => (
                               <Badge
                                 key={n.id}
                                 variant="outline"
-                                className="text-[10px] gap-1"
+                                className="text-[10px] gap-1 border-white/[0.1]"
                               >
                                 <FileText className="h-2.5 w-2.5 text-primary" />
-                                Source: {n.title}
+                                {n.title}
                               </Badge>
                             ))}
                             {webList.map((s, wIdx) => (
@@ -1485,9 +1938,8 @@ function ChatWorkspace() {
                           </div>
                         )}
 
-                      {/* Interactive Tutor Action Bar on Latest Assistant Response */}
                       {isLastAssistant && !sending && !pendingPrompt && (
-                        <div className="pl-9 sm:pl-11 flex items-center gap-1.5 flex-wrap pt-1">
+                        <div className="pl-9 sm:pl-10 flex items-center gap-1.5 flex-wrap pt-0.5">
                           {selectedTopic && (
                             <>
                               <Button
@@ -1554,26 +2006,9 @@ function ChatWorkspace() {
                             type="button"
                             size="sm"
                             variant="ghost"
-                            className="h-7 px-2.5 text-xs gap-1 text-muted-foreground hover:text-foreground"
-                            onClick={() => {
-                              const el = document.querySelector<HTMLElement>(
-                                `[data-chat-md="${CSS.escape(m.id)}"]`,
-                              );
-                              const ok = exportElementAsPdf({
-                                title:
-                                  meta.topicName ||
-                                  selectedTopic?.name ||
-                                  activeThread?.title ||
-                                  "AI Tutor Study Notes",
-                                subtitle: meta.moduleName || selectedModule?.name || null,
-                                subjectName: selectedSubject?.name || null,
-                                categoryLabel: "AI Tutor Notes",
-                                contentElement: el,
-                                student: studentMeta,
-                                includeStudentHeader: true,
-                              });
-                              if (!ok) toast.error("Could not prepare PDF print view");
-                            }}
+                            className="h-7 px-2 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                            onClick={handleExportFullConversationPdf}
+                            title="Export entire conversation to PDF"
                           >
                             <FileDown className="h-3 w-3 text-primary" />
                             Export PDF
@@ -1582,7 +2017,7 @@ function ChatWorkspace() {
                             type="button"
                             size="sm"
                             variant="ghost"
-                            className="h-7 px-2.5 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                            className="h-7 px-2 text-xs gap-1 text-muted-foreground hover:text-foreground"
                             onClick={handleRegenerateLast}
                           >
                             <RotateCcw className="h-3 w-3" />
@@ -1595,21 +2030,21 @@ function ChatWorkspace() {
                 })}
 
                 {pendingPrompt && (
-                  <div className="space-y-3 max-w-4xl mx-auto">
-                    <div className="flex items-start gap-2.5 sm:gap-3 justify-end">
+                  <div className="space-y-3 max-w-3xl mx-auto">
+                    <div className="flex items-start gap-2.5 justify-end">
                       <div className="max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm bg-primary text-white">
                         <p className="whitespace-pre-wrap">{pendingPrompt}</p>
                       </div>
-                      <div className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg bg-secondary/20 flex items-center justify-center shrink-0 mt-0.5">
-                        <User className="h-4 w-4 text-secondary" />
+                      <div className="h-7 w-7 rounded-lg bg-secondary/20 flex items-center justify-center shrink-0 mt-0.5">
+                        <User className="h-3.5 w-3.5 text-secondary" />
                       </div>
                     </div>
 
                     <div className="flex items-start gap-2.5 sm:gap-3 justify-start">
-                      <div className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg bg-primary/20 flex items-center justify-center shrink-0 mt-0.5">
-                        <Bot className="h-4 w-4 text-primary" />
+                      <div className="h-7 w-7 rounded-lg bg-primary/15 border border-primary/25 flex items-center justify-center shrink-0 mt-0.5">
+                        <Bot className="h-3.5 w-3.5 text-primary" />
                       </div>
-                      <div className="flex-1 max-w-full sm:max-w-[90%] rounded-2xl border border-glass-border bg-muted/45 p-3.5 sm:p-4 space-y-3">
+                      <div className="flex-1 min-w-0 space-y-3">
                         <AiDebugPanel
                           active={debugModeActive}
                           loading={sending && !streamingReply}
@@ -1639,7 +2074,8 @@ function ChatWorkspace() {
                             <div className="flex items-center gap-2 text-xs text-accent font-medium">
                               <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
                               <span>
-                                Extracting relevant topic material &amp; writing response ({elapsed}s)
+                                Reading course material &amp; writing response (
+                                {elapsed}s)
                               </span>
                             </div>
                             <div className="space-y-2">
@@ -1659,99 +2095,481 @@ function ChatWorkspace() {
             )}
           </div>
 
-          {/* Sticky Composer */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendTutorRequest({ action: "chat" });
-            }}
-            className="shrink-0 border-t border-glass-border/60 bg-background/95 backdrop-blur-md px-3 sm:px-5 pt-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))]"
-          >
-            <div className="max-w-4xl mx-auto flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setUseThinking((v) => !v)}
-                className={cn(
-                  "h-10 px-2.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors",
-                  useThinking
-                    ? "bg-primary/20 border-primary text-primary"
-                    : "border-glass-border text-muted-foreground hover:text-foreground",
-                )}
-                title="Toggle extended model thinking (Off = fast, loop-free answers)"
-              >
-                <Brain className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  Think {useThinking ? "On" : "Off"}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setUseWebSearch((v) => !v)}
-                className={cn(
-                  "h-10 px-2.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors",
-                  useWebSearch
-                    ? "bg-primary/20 border-primary text-primary"
-                    : "border-glass-border text-muted-foreground hover:text-foreground",
-                )}
-                title="Optional web grounding if topic isn't in uploaded PDFs"
-              >
-                <Globe className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  Web {useWebSearch ? "On" : "Off"}
-                </span>
-              </button>
-              <Input
+          {/* Sleek Unified Composer Dock */}
+          <div className="shrink-0 px-3 sm:px-6 pt-1.5 pb-[max(0.65rem,env(safe-area-inset-bottom))]">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendTutorRequest({ action: "chat" });
+              }}
+              className="max-w-3xl mx-auto rounded-2xl border border-white/[0.1] bg-muted/45 backdrop-blur-md px-3 pt-2.5 pb-2 shadow-lg focus-within:border-primary/45 transition-colors"
+            >
+              {/* Active Thread + Pending Attachments Chips */}
+              {(threadAttachments.length > 0 || pendingAttachments.length > 0) && (
+                <div className="flex items-center gap-1.5 flex-wrap pb-2 mb-1.5 border-b border-white/[0.06]">
+                  {threadAttachments.map((att) => (
+                    <span
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-foreground"
+                      title="Active context in this chat"
+                    >
+                      <FileText className="h-3 w-3 text-primary shrink-0" />
+                      <span className="truncate max-w-[160px]">{att.fileName}</span>
+                      {att.pageCount ? (
+                        <span className="text-[10px] text-muted-foreground">
+                          {att.pageCount}p
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => removeThreadAttachment(att.id)}
+                        className="text-muted-foreground hover:text-rose-400 cursor-pointer"
+                        title="Remove from thread context"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                  {pendingAttachments.map((att) => (
+                    <span
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] text-foreground"
+                    >
+                      {att.kind === "image" ? (
+                        <ImageIcon className="h-3 w-3 text-accent shrink-0" />
+                      ) : (
+                        <Paperclip className="h-3 w-3 text-accent shrink-0" />
+                      )}
+                      <span className="truncate max-w-[160px]">{att.fileName}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingAttachments((prev) =>
+                            prev.filter((p) => p.id !== att.id),
+                          )
+                        }
+                        className="text-muted-foreground hover:text-rose-400 cursor-pointer"
+                        title="Remove attachment"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Auto-growing Prompt Textarea */}
+              <textarea
+                ref={composerTextareaRef}
+                rows={1}
                 placeholder={
                   selectedTopic
-                    ? `Ask a doubt or reply to quiz on "${selectedTopic.name}"...`
+                    ? `Ask a doubt, attach a PDF, or reply to quiz on "${selectedTopic.name}"...`
                     : selectedSubject
-                      ? `Ask about ${selectedSubject.name} notes...`
-                      : "Ask a course question from your uploaded notes..."
+                      ? `Ask about ${selectedSubject.name} or attach extra files...`
+                      : "Ask a course question or attach PDFs / images..."
                 }
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    if (!sending && (input.trim() || pendingAttachments.length > 0)) {
+                      sendTutorRequest({ action: "chat" });
+                    }
+                  }
+                }}
                 disabled={sending}
-                className="h-10"
+                className="w-full resize-none bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none min-h-[24px] max-h-36 leading-relaxed"
               />
-              {sending ? (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  className="h-10 px-3.5 shrink-0 gap-1.5"
-                  onClick={stopGeneration}
-                  title="Stop AI generation"
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span className="hidden sm:inline text-xs">Stop</span>
-                </Button>
-              ) : (
-                <Button
-                  type="submit"
-                  variant="glow"
-                  className="h-10 px-3.5 shrink-0"
-                  disabled={!input.trim()}
-                >
-                  <Send className="h-4 w-4" />
-                </Button>
-              )}
-            </div>
-          </form>
+
+              {/* Compact Bottom Toolbar Row */}
+              <div className="flex items-center justify-between gap-2 pt-1.5">
+                <div className="flex items-center gap-1 min-w-0">
+                  {/* + Attach Menu */}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={uploadingAttachment || sending}
+                        className="h-8 w-8 rounded-xl inline-flex items-center justify-center border border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
+                        title="Attach PDF, Document, Image, or Course Note"
+                      >
+                        {uploadingAttachment ? (
+                          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                        ) : (
+                          <Plus className="h-4 w-4" />
+                        )}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      side="top"
+                      align="start"
+                      className="w-60 z-[80]"
+                    >
+                      <DropdownMenuLabel className="text-xs">
+                        Add Context Source
+                      </DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onClick={() => {
+                          uploadTargetRef.current.saveToNotes = false;
+                          fileInputRef.current?.click();
+                        }}
+                      >
+                        <Upload className="h-3.5 w-3.5 text-primary" />
+                        <span>Attach File / Image (This Chat)</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          uploadTargetRef.current.saveToNotes = true;
+                          fileInputRef.current?.click();
+                        }}
+                      >
+                        <FileText className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Upload &amp; Save to Course Notes</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={() => setNotePickerOpen(true)}>
+                        <FolderOpen className="h-3.5 w-3.5 text-accent" />
+                        <span>Attach Existing Course Note</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+
+                  {/* Compact Settings / Tools Popover (Think, Web, Logs, AI Settings) */}
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className={cn(
+                          "relative h-8 w-8 rounded-xl inline-flex items-center justify-center border transition-colors cursor-pointer shrink-0",
+                          useThinking || useWebSearch
+                            ? "border-primary/40 bg-primary/15 text-primary"
+                            : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground hover:bg-white/[0.08]",
+                        )}
+                        title="Tutor options: Thinking, Web Search & Settings"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        {(useThinking || useWebSearch) && (
+                          <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary" />
+                        )}
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent side="top" align="start" className="w-72 space-y-3">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-foreground">
+                          Tutor Response Settings
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Persisted across new chats &amp; Explain launches.
+                        </p>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Brain className="h-3.5 w-3.5 text-primary shrink-0" />
+                            <div>
+                              <p className="text-xs font-medium">Extended Thinking</p>
+                              <p className="text-[10px] text-muted-foreground">
+                                Deeper step-by-step reasoning
+                              </p>
+                            </div>
+                          </div>
+                          <StudioSwitch
+                            checked={useThinking}
+                            onCheckedChange={setPersistentThinking}
+                            ariaLabel="Toggle Extended Thinking"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Globe className="h-3.5 w-3.5 text-accent shrink-0" />
+                            <div>
+                              <p className="text-xs font-medium">Web Search</p>
+                              <p className="text-[10px] text-muted-foreground">
+                                Ground missing topics from web
+                              </p>
+                            </div>
+                          </div>
+                          <StudioSwitch
+                            checked={useWebSearch}
+                            onCheckedChange={setPersistentWebSearch}
+                            ariaLabel="Toggle Web Search"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2">
+                        <AiLogsButton
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                        />
+                        <Link
+                          href="/settings?section=ai"
+                          className="text-xs text-primary hover:underline font-medium"
+                        >
+                          AI Settings →
+                        </Link>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+
+                  {/* Tiny active status chips ONLY when enabled (1-click toggle off) */}
+                  {useThinking && (
+                    <button
+                      type="button"
+                      onClick={() => setPersistentThinking(false)}
+                      className="h-6 px-2 rounded-lg text-[11px] font-medium bg-primary/15 border border-primary/35 text-primary inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      title="Extended Thinking is On (click to turn off)"
+                    >
+                      <Brain className="h-3 w-3" />
+                      <span className="hidden sm:inline">Think</span>
+                    </button>
+                  )}
+                  {useWebSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPersistentWebSearch(false)}
+                      className="h-6 px-2 rounded-lg text-[11px] font-medium bg-accent/15 border border-accent/35 text-accent inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      title="Web Search is On (click to turn off)"
+                    >
+                      <Globe className="h-3 w-3" />
+                      <span className="hidden sm:inline">Web</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {/* AI Preset / Model Quick Switcher */}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={switchingPreset || sending}
+                        className="h-8 px-2.5 rounded-xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-[165px] sm:max-w-[220px]"
+                        title={`Active AI: ${aiModelName} (${formatContextShort(aiContextWindow)})`}
+                      >
+                        {switchingPreset ? (
+                          <Loader2 className="h-3 w-3 animate-spin text-primary shrink-0" />
+                        ) : (
+                          <Cpu className="h-3 w-3 text-primary shrink-0" />
+                        )}
+                        <span className="truncate">{activePresetLabel}</span>
+                        <ChevronUp className="h-3 w-3 opacity-70 shrink-0" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      side="top"
+                      align="end"
+                      className="w-72 max-h-80 overflow-y-auto z-[80]"
+                    >
+                      {savedPresets.length > 0 && (
+                        <>
+                          <DropdownMenuLabel className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                            Saved Presets
+                          </DropdownMenuLabel>
+                          {savedPresets.map((p) => {
+                            const pk = getProviderKeyFromBaseUrl(p.baseUrl);
+                            const hasKey = Boolean(providerKeyStatus[pk]?.hasKey);
+                            const isCurrent = activePresetId === p.id;
+                            return (
+                              <DropdownMenuItem
+                                key={p.id}
+                                onClick={() => handleApplyPreset(p)}
+                                className="flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-medium truncate">
+                                    {p.name}
+                                  </p>
+                                  <p className="text-[10px] text-muted-foreground truncate">
+                                    {p.model} · {formatContextShort(p.contextWindow)}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {hasKey && (
+                                    <KeyRound className="h-3 w-3 text-emerald-400" />
+                                  )}
+                                  {isCurrent && (
+                                    <Check className="h-3.5 w-3.5 text-primary" />
+                                  )}
+                                </div>
+                              </DropdownMenuItem>
+                            );
+                          })}
+                          <DropdownMenuSeparator />
+                        </>
+                      )}
+
+                      <DropdownMenuLabel className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Built-In Presets
+                      </DropdownMenuLabel>
+                      {allDisplayPresets
+                        .filter((p) => p.group === "builtin")
+                        .map((p) => {
+                          const pk = getProviderKeyFromBaseUrl(p.baseUrl);
+                          const hasKey = Boolean(providerKeyStatus[pk]?.hasKey);
+                          const isCloud = isCloudProviderUrl(p.baseUrl);
+                          const isCurrent =
+                            activePresetId === p.id ||
+                            (!activePresetId &&
+                              aiBaseUrl === p.baseUrl &&
+                              aiModelName === p.model);
+                          return (
+                            <DropdownMenuItem
+                              key={p.id}
+                              onClick={() => handleApplyPreset(p)}
+                              className="flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium truncate">
+                                  {p.name}
+                                </p>
+                                <p className="text-[10px] text-muted-foreground truncate">
+                                  {p.model} · {formatContextShort(p.contextWindow)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isCloud && hasKey && (
+                                  <KeyRound
+                                    className="h-3 w-3 text-emerald-400"
+                                    aria-label="API key saved"
+                                  />
+                                )}
+                                {isCurrent && (
+                                  <Check className="h-3.5 w-3.5 text-primary" />
+                                )}
+                              </div>
+                            </DropdownMenuItem>
+                          );
+                        })}
+
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onClick={() => router.push("/settings?section=ai")}
+                        className="text-xs text-primary"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        <span>Manage Presets &amp; API Keys</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+
+                  {sending ? (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="icon"
+                      className="h-8 w-8 rounded-xl shrink-0"
+                      onClick={stopGeneration}
+                      title="Stop AI generation"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    </Button>
+                  ) : (
+                    <Button
+                      type="submit"
+                      variant="glow"
+                      size="icon"
+                      className="h-8 w-8 rounded-xl shrink-0"
+                      disabled={!input.trim() && pendingAttachments.length === 0}
+                      title="Send message"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
+
+      {/* Existing Course Note Picker Dialog */}
+      <Dialog open={notePickerOpen} onOpenChange={setNotePickerOpen}>
+        <DialogContent className="max-w-lg max-h-[80vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <FolderOpen className="h-4 w-4 text-primary" />
+              Attach Existing Course Note
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Pin an uploaded PDF or note as extra context for this chat thread.
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            placeholder="Filter notes by title or filename..."
+            value={noteSearchQuery}
+            onChange={(e) => setNoteSearchQuery(e.target.value)}
+            className="h-8 text-xs"
+          />
+          <div className="flex-1 overflow-y-auto space-y-1.5 min-h-[160px] max-h-[340px] pr-1">
+            {filteredNotesForPicker.length === 0 ? (
+              <p className="text-xs text-muted-foreground py-8 text-center">
+                No matching uploaded notes found.
+              </p>
+            ) : (
+              filteredNotesForPicker.map((n) => {
+                const alreadyAdded =
+                  threadAttachments.some((a) => a.noteId === n.id) ||
+                  pendingAttachments.some((a) => a.noteId === n.id);
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    disabled={alreadyAdded}
+                    onClick={() => {
+                      setPendingAttachments((prev) => [
+                        ...prev.slice(-7),
+                        {
+                          id: `note-${n.id}`,
+                          kind: "note",
+                          fileName: n.title || n.fileName,
+                          noteId: n.id,
+                        },
+                      ]);
+                      setNotePickerOpen(false);
+                      toast.success(`Attached "${n.title}"`);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors",
+                      alreadyAdded
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-muted-foreground cursor-default"
+                        : "border-glass-border bg-white/[0.02] hover:border-primary/50 hover:bg-glass-hover cursor-pointer",
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-foreground truncate">
+                        {n.title}
+                      </p>
+                      <p className="text-[10px] text-muted-foreground truncate">
+                        {n.fileName}
+                        {n.subject ? ` • ${n.subject.name}` : ""}
+                      </p>
+                    </div>
+                    {alreadyAdded ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5 text-primary shrink-0" />
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
 export default function ChatPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="space-y-4">
-          <div className="h-12 w-72 rounded-lg shimmer" />
-          <div className="h-[75dvh] rounded-xl shimmer" />
-        </div>
-      }
-    >
+    <Suspense fallback={<div className="h-96 rounded-2xl shimmer" />}>
       <ChatWorkspace />
     </Suspense>
   );

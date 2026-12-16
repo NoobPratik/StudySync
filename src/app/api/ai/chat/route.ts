@@ -8,9 +8,11 @@ import {
   callAiChatStream,
   compactChatHistory,
   computeAiBudgets,
+  ensureNoteText,
   formatMessagesForLog,
   getStudentProfileContext,
   getUserAiConfig,
+  type AiMessageContent,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 import { ensureActiveTerm } from "@/lib/terms";
@@ -49,6 +51,38 @@ export async function GET() {
   return NextResponse.json({ threads });
 }
 
+const chatAttachmentSchema = z.object({
+  id: z.string().min(1).max(120),
+  kind: z.enum(["document", "image", "note"]),
+  fileName: z.string().min(1).max(240),
+  mimeType: z.string().max(120).optional(),
+  charCount: z.number().int().nonnegative().optional(),
+  pageCount: z.number().int().nonnegative().nullable().optional(),
+  extractedText: z.string().max(160000).optional(),
+  imageDataUrl: z.string().max(12000000).optional(),
+  noteId: z.string().optional(),
+});
+
+type PersistedThreadAttachment = {
+  id: string;
+  kind: "document" | "note";
+  fileName: string;
+  charCount: number;
+  pageCount?: number | null;
+  extractedText?: string;
+  noteId?: string;
+};
+
+function parseThreadAttachments(raw?: string | null): PersistedThreadAttachment[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as unknown;
+    return Array.isArray(arr) ? (arr as PersistedThreadAttachment[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 const sendMessageSchema = z.object({
   threadId: z.string().optional().nullable(),
   subjectId: z.string().optional().nullable(),
@@ -59,6 +93,7 @@ const sendMessageSchema = z.object({
     .optional()
     .default("chat"),
   message: z.string().max(4000).optional().default(""),
+  attachments: z.array(chatAttachmentSchema).max(8).optional().default([]),
   useWebSearch: z.boolean().optional().default(false),
   think: z.boolean().optional(),
   stream: z.boolean().optional().default(false),
@@ -87,6 +122,7 @@ export async function POST(request: NextRequest) {
       topicId: reqTopicId,
       action,
       message: rawMessage,
+      attachments: reqAttachments,
       useWebSearch,
       think,
       stream,
@@ -131,9 +167,9 @@ export async function POST(request: NextRequest) {
       reqTopicId !== undefined ? reqTopicId : thread?.topicId ?? null;
 
     const queryText = rawMessage.trim();
-    if (action === "chat" && !queryText) {
+    if (action === "chat" && !queryText && reqAttachments.length === 0) {
       return NextResponse.json(
-        { error: "Message is required" },
+        { error: "Message or attachment is required" },
         { status: 400 },
       );
     }
@@ -208,6 +244,128 @@ export async function POST(request: NextRequest) {
         ? `Pages ${studyCtx.topic.startPage}${studyCtx.topic.endPage != null && studyCtx.topic.endPage !== studyCtx.topic.startPage ? `–${studyCtx.topic.endPage}` : ""}`
         : null;
 
+    // Resolve persisted + newly attached context documents/notes/images
+    const existingThreadAttachments = thread
+      ? parseThreadAttachments(thread.attachmentsJson)
+      : [];
+    const mergedAttachmentsMap = new Map<string, PersistedThreadAttachment>();
+    for (const att of existingThreadAttachments) {
+      mergedAttachmentsMap.set(att.id, att);
+    }
+
+    const imageAttachments: Array<{ fileName: string; imageDataUrl: string }> = [];
+    const noteIdsToLoad: string[] = [];
+
+    for (const att of reqAttachments) {
+      if (att.kind === "image" && att.imageDataUrl) {
+        imageAttachments.push({
+          fileName: att.fileName,
+          imageDataUrl: att.imageDataUrl,
+        });
+      } else if (att.kind === "note" && att.noteId) {
+        noteIdsToLoad.push(att.noteId);
+        mergedAttachmentsMap.set(att.id, {
+          id: att.id,
+          kind: "note",
+          fileName: att.fileName,
+          charCount: att.charCount || 0,
+          pageCount: att.pageCount ?? null,
+          noteId: att.noteId,
+        });
+      } else if (att.kind === "document" && att.extractedText) {
+        mergedAttachmentsMap.set(att.id, {
+          id: att.id,
+          kind: "document",
+          fileName: att.fileName,
+          charCount: att.extractedText.length,
+          pageCount: att.pageCount ?? null,
+          extractedText: att.extractedText.slice(0, 80000),
+        });
+      }
+    }
+
+    for (const att of mergedAttachmentsMap.values()) {
+      if (att.kind === "note" && att.noteId && !noteIdsToLoad.includes(att.noteId)) {
+        noteIdsToLoad.push(att.noteId);
+      }
+    }
+
+    const loadedNoteTextById = new Map<string, string>();
+    if (noteIdsToLoad.length > 0) {
+      const dbNotes = await prisma.note.findMany({
+        where: { id: { in: noteIdsToLoad }, userId: user.id },
+      });
+      for (const n of dbNotes) {
+        const text = (await ensureNoteText(n)) || "";
+        if (text) loadedNoteTextById.set(n.id, text);
+      }
+    }
+
+    const persistedThreadAttachments = Array.from(mergedAttachmentsMap.values()).slice(0, 8);
+    const attachmentBudget = Math.min(Math.max(budgets.tutorMaterialChars, 12000), 28000);
+    let remainingAttBudget = attachmentBudget;
+    const attachmentPromptSections: string[] = [];
+
+    for (const att of persistedThreadAttachments) {
+      if (remainingAttBudget < 400) break;
+      const fullText =
+        att.kind === "note" && att.noteId
+          ? loadedNoteTextById.get(att.noteId) || ""
+          : att.extractedText || "";
+      if (!fullText) continue;
+      const perItemLimit = Math.min(
+        remainingAttBudget,
+        Math.round(attachmentBudget / Math.max(1, persistedThreadAttachments.length)),
+      );
+      const clipped =
+        fullText.length > perItemLimit
+          ? `${fullText.slice(0, perItemLimit)}\n...[clipped for context budget]`
+          : fullText;
+      attachmentPromptSections.push(
+        `[Attached ${att.kind === "note" ? "Course Note" : "File"}: ${att.fileName}]\n${clipped}`,
+      );
+      remainingAttBudget -= clipped.length;
+    }
+
+    const attachmentsBlock =
+      attachmentPromptSections.length > 0
+        ? `\n\n=== ADDITIONAL ATTACHED DOCUMENTS & CONTEXT ===\n${attachmentPromptSections.join("\n\n---\n\n")}`
+        : "";
+
+    let webBlock = "";
+    if (useWebSearch) {
+      const searchQuery = [
+        studyCtx.subject?.name,
+        studyCtx.topic?.name,
+        queryText || studyCtx.topic?.name,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (searchQuery) {
+        webSources = await searchWebTool(searchQuery, 4);
+        if (webSources.length > 0) {
+          webBlock = `\n\n--- WEB SEARCH RESULTS ---\n${formatSearchResultsForPrompt(webSources)}`;
+        }
+      }
+    }
+
+    const effectiveUserPromptText =
+      queryText ||
+      (imageAttachments.length > 0
+        ? "Analyze the attached image(s) in the context of this course."
+        : "Summarize and explain the attached document(s) in the context of this course.");
+
+    const userContentForAi: AiMessageContent =
+      imageAttachments.length > 0
+        ? [
+            { type: "text", text: effectiveUserPromptText },
+            ...imageAttachments.map((img) => ({
+              type: "image_url" as const,
+              image_url: { url: img.imageDataUrl },
+            })),
+          ]
+        : effectiveUserPromptText;
+
     if (
       (action === "explain" || action === "regenerate") &&
       studyCtx.topic &&
@@ -232,6 +390,8 @@ export async function POST(request: NextRequest) {
         hasUploadedNotes,
         regenerateHint: action === "regenerate",
         customInstructions: cfg.customInstructions,
+        attachmentsBlock,
+        webBlock,
         history: historyMessages,
         think,
       });
@@ -250,6 +410,7 @@ export async function POST(request: NextRequest) {
         notesInventory: notesInventoryText,
         hasUploadedNotes,
         customInstructions: cfg.customInstructions,
+        attachmentsBlock,
         history: historyMessages,
         think,
       });
@@ -268,25 +429,12 @@ export async function POST(request: NextRequest) {
         notesInventory: notesInventoryText,
         hasUploadedNotes,
         customInstructions: cfg.customInstructions,
+        attachmentsBlock,
         history: historyMessages,
         think,
       });
     } else {
-      let webBlock = "";
-      if (useWebSearch) {
-        const searchQuery = [
-          studyCtx.subject?.name,
-          studyCtx.topic?.name,
-          queryText,
-        ]
-          .filter(Boolean)
-          .join(" ");
-        webSources = await searchWebTool(searchQuery, 4);
-        if (webSources.length > 0) {
-          webBlock = `\n--- WEB SEARCH RESULTS ---\n${formatSearchResultsForPrompt(webSources)}`;
-        }
-      }
-
+      userDisplayMessage = effectiveUserPromptText;
       aiRequest = AI_PROMPTS.courseChat({
         subjectLabel: studyCtx.subject
           ? `${studyCtx.subject.name}${studyCtx.subject.code ? ` (${studyCtx.subject.code})` : ""}`
@@ -300,12 +448,26 @@ export async function POST(request: NextRequest) {
         materialExcerpts: studyCtx.materialExcerpts,
         notesInventory: notesInventoryText,
         hasUploadedNotes,
+        attachmentsBlock,
         webBlock,
         history: historyMessages,
-        message: queryText,
+        message: effectiveUserPromptText,
+        userContent: userContentForAi,
         think,
       });
     }
+
+    const serializedAttachmentsJson =
+      persistedThreadAttachments.length > 0
+        ? JSON.stringify(persistedThreadAttachments)
+        : null;
+
+    const turnAttachmentMeta = reqAttachments.map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      fileName: a.fileName,
+      noteId: a.noteId,
+    }));
 
     const subjectTag = studyCtx.subject
       ? studyCtx.subject.code || studyCtx.subject.name
@@ -328,6 +490,7 @@ export async function POST(request: NextRequest) {
           topicId: studyCtx.topic?.id || null,
           mode: studyCtx.topic ? "TOPIC_STUDY" : "COURSE",
           title: threadTitle,
+          attachmentsJson: serializedAttachmentsJson,
         },
         include: { messages: true },
       });
@@ -339,6 +502,9 @@ export async function POST(request: NextRequest) {
           moduleId: studyCtx.module?.id ?? thread.moduleId,
           topicId: studyCtx.topic?.id ?? thread.topicId,
           mode: studyCtx.topic ? "TOPIC_STUDY" : thread.mode,
+          ...(serializedAttachmentsJson !== null
+            ? { attachmentsJson: serializedAttachmentsJson }
+            : {}),
         },
       });
     }
@@ -431,6 +597,9 @@ export async function POST(request: NextRequest) {
                     action,
                     topicId: studyCtx.topic?.id || null,
                     topicName: studyCtx.topic?.name || null,
+                    ...(turnAttachmentMeta.length > 0
+                      ? { attachments: turnAttachmentMeta }
+                      : {}),
                   }),
                 },
                 {
@@ -513,6 +682,9 @@ export async function POST(request: NextRequest) {
             action,
             topicId: studyCtx.topic?.id || null,
             topicName: studyCtx.topic?.name || null,
+            ...(turnAttachmentMeta.length > 0
+              ? { attachments: turnAttachmentMeta }
+              : {}),
           }),
         },
         {
@@ -558,6 +730,7 @@ const patchThreadSchema = z.object({
   subjectId: z.string().nullable().optional(),
   moduleId: z.string().nullable().optional(),
   topicId: z.string().nullable().optional(),
+  attachments: z.array(chatAttachmentSchema).max(8).optional(),
 });
 
 export async function PATCH(request: NextRequest) {
@@ -591,6 +764,14 @@ export async function PATCH(request: NextRequest) {
           : {}),
         ...(parsed.data.topicId !== undefined
           ? { topicId: parsed.data.topicId }
+          : {}),
+        ...(parsed.data.attachments !== undefined
+          ? {
+              attachmentsJson:
+                parsed.data.attachments.length > 0
+                  ? JSON.stringify(parsed.data.attachments)
+                  : null,
+            }
           : {}),
       },
       include: THREAD_INCLUDE,

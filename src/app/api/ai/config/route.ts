@@ -4,11 +4,22 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { callAiChat, getUserAiConfig } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import {
+  BUILTIN_AI_PRESETS,
+  getProviderKeyFromBaseUrl,
+  isCloudProviderUrl,
+  maskApiKey,
+  parseProviderApiKeys,
+  parseSavedPresets,
+  type AiPreset,
+} from "@/lib/ai-presets";
 
 const updateAiConfigSchema = z.object({
   aiEnabled: z.boolean().optional().default(true),
   baseUrl: z.string().url("Valid API Base URL is required"),
   apiKey: z.string().max(300).optional().nullable(),
+  clearApiKey: z.boolean().optional().default(false),
+  activePresetId: z.string().max(120).optional().nullable(),
   model: z.string().min(1, "Primary model name is required").max(120),
   fastModel: z.string().max(120).optional().nullable(),
   contextWindow: z.number().int().min(4096).max(2097152).default(32768),
@@ -18,6 +29,64 @@ const updateAiConfigSchema = z.object({
   debugMode: z.boolean().default(false),
 });
 
+const presetPayloadSchema = z.object({
+  id: z.string().max(120).optional(),
+  name: z.string().min(1, "Preset name is required").max(60),
+  baseUrl: z.string().url("Valid Base URL is required"),
+  model: z.string().min(1, "Model is required").max(120),
+  fastModel: z.string().max(120).optional().nullable(),
+  contextWindow: z.number().int().min(4096).max(2097152).default(32768),
+  timeoutSeconds: z.number().int().min(30).max(900).default(300),
+  temperature: z.number().min(0).max(2).default(0.4),
+  apiKey: z.string().max(300).optional().nullable(),
+  activate: z.boolean().optional().default(false),
+});
+
+function buildProviderKeyStatus(vault: Record<string, string>) {
+  const status: Record<string, { hasKey: boolean; maskedKey: string }> = {};
+  for (const [key, val] of Object.entries(vault)) {
+    if (val) {
+      status[key] = { hasKey: true, maskedKey: maskApiKey(val) };
+    }
+  }
+  return status;
+}
+
+function serializeConfigResponse(params: {
+  aiEnabled: boolean;
+  baseUrl: string;
+  apiKey: string | null;
+  providerApiKeys: Record<string, string>;
+  savedPresets: AiPreset[];
+  activePresetId: string | null;
+  model: string;
+  fastModel: string | null;
+  contextWindow: number;
+  timeoutSeconds: number;
+  customInstructions: string | null;
+  temperature: number;
+  debugMode: boolean;
+}) {
+  return {
+    config: {
+      aiEnabled: params.aiEnabled,
+      baseUrl: params.baseUrl,
+      hasApiKey: Boolean(params.apiKey),
+      maskedApiKey: maskApiKey(params.apiKey),
+      model: params.model,
+      fastModel: params.fastModel || "",
+      contextWindow: params.contextWindow,
+      timeoutSeconds: params.timeoutSeconds,
+      customInstructions: params.customInstructions || "",
+      temperature: params.temperature,
+      debugMode: params.debugMode,
+      activePresetId: params.activePresetId,
+      savedPresets: params.savedPresets,
+      providerKeyStatus: buildProviderKeyStatus(params.providerApiKeys),
+    },
+  };
+}
+
 export async function GET() {
   const user = await getApiUser();
   if (!user) {
@@ -25,23 +94,7 @@ export async function GET() {
   }
 
   const cfg = await getUserAiConfig(user.id);
-  return NextResponse.json({
-    config: {
-      aiEnabled: cfg.aiEnabled,
-      baseUrl: cfg.baseUrl,
-      hasApiKey: Boolean(cfg.apiKey),
-      maskedApiKey: cfg.apiKey
-        ? `${cfg.apiKey.slice(0, 4)}••••${cfg.apiKey.slice(-4)}`
-        : "",
-      model: cfg.model,
-      fastModel: cfg.fastModel || "",
-      contextWindow: cfg.contextWindow,
-      timeoutSeconds: cfg.timeoutSeconds,
-      customInstructions: cfg.customInstructions || "",
-      temperature: cfg.temperature,
-      debugMode: cfg.debugMode,
-    },
-  });
+  return NextResponse.json(serializeConfigResponse(cfg));
 }
 
 export async function PUT(request: NextRequest) {
@@ -61,24 +114,39 @@ export async function PUT(request: NextRequest) {
     }
 
     const d = parsed.data;
+    const cleanBaseUrl = d.baseUrl.replace(/\/+$/, "");
+    const providerKey = getProviderKeyFromBaseUrl(cleanBaseUrl);
+
     const existing = await prisma.aiConfig.findUnique({
       where: { userId: user.id },
     });
 
-    const nextApiKey =
-      d.apiKey === undefined
-        ? existing?.apiKey ?? null
-        : d.apiKey === ""
-          ? null
-          : d.apiKey;
+    const vault = parseProviderApiKeys(existing?.providerApiKeys);
+    if (existing?.apiKey && existing.baseUrl) {
+      const prevKey = getProviderKeyFromBaseUrl(existing.baseUrl);
+      if (!vault[prevKey]) vault[prevKey] = existing.apiKey;
+    }
+
+    let nextApiKey: string | null = null;
+    if (d.clearApiKey) {
+      delete vault[providerKey];
+      nextApiKey = null;
+    } else if (typeof d.apiKey === "string" && d.apiKey.trim() !== "") {
+      nextApiKey = d.apiKey.trim();
+      vault[providerKey] = nextApiKey;
+    } else {
+      nextApiKey = vault[providerKey] ?? null;
+    }
 
     const saved = await prisma.aiConfig.upsert({
       where: { userId: user.id },
       create: {
         userId: user.id,
         aiEnabled: d.aiEnabled,
-        baseUrl: d.baseUrl.replace(/\/+$/, ""),
+        baseUrl: cleanBaseUrl,
         apiKey: nextApiKey,
+        providerApiKeys: JSON.stringify(vault),
+        activePresetId: d.activePresetId ?? null,
         model: d.model.trim(),
         fastModel: d.fastModel?.trim() || null,
         contextWindow: d.contextWindow,
@@ -89,8 +157,12 @@ export async function PUT(request: NextRequest) {
       },
       update: {
         aiEnabled: d.aiEnabled,
-        baseUrl: d.baseUrl.replace(/\/+$/, ""),
+        baseUrl: cleanBaseUrl,
         apiKey: nextApiKey,
+        providerApiKeys: JSON.stringify(vault),
+        ...(d.activePresetId !== undefined
+          ? { activePresetId: d.activePresetId }
+          : {}),
         model: d.model.trim(),
         fastModel: d.fastModel?.trim() || null,
         contextWindow: d.contextWindow,
@@ -101,23 +173,23 @@ export async function PUT(request: NextRequest) {
       },
     });
 
-    return NextResponse.json({
-      config: {
+    return NextResponse.json(
+      serializeConfigResponse({
         aiEnabled: saved.aiEnabled,
         baseUrl: saved.baseUrl,
-        hasApiKey: Boolean(saved.apiKey),
-        maskedApiKey: saved.apiKey
-          ? `${saved.apiKey.slice(0, 4)}••••${saved.apiKey.slice(-4)}`
-          : "",
+        apiKey: saved.apiKey,
+        providerApiKeys: vault,
+        savedPresets: parseSavedPresets(saved.savedPresets),
+        activePresetId: saved.activePresetId,
         model: saved.model,
-        fastModel: saved.fastModel || "",
+        fastModel: saved.fastModel,
         contextWindow: saved.contextWindow,
         timeoutSeconds: saved.timeoutSeconds,
-        customInstructions: saved.customInstructions || "",
+        customInstructions: saved.customInstructions,
         temperature: saved.temperature,
         debugMode: saved.debugMode,
-      },
-    });
+      }),
+    );
   } catch {
     return NextResponse.json(
       { error: "Failed to save AI configuration" },
@@ -136,6 +208,218 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}));
     const action = body.action as string | undefined;
 
+    if (action === "save_preset") {
+      const parsed = presetPayloadSchema.safeParse(body.preset ?? body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || "Invalid preset" },
+          { status: 400 },
+        );
+      }
+      const p = parsed.data;
+      const cleanBaseUrl = p.baseUrl.replace(/\/+$/, "");
+      const existing = await prisma.aiConfig.findUnique({
+        where: { userId: user.id },
+      });
+      const vault = parseProviderApiKeys(existing?.providerApiKeys);
+      if (existing?.apiKey && existing.baseUrl) {
+        const prevKey = getProviderKeyFromBaseUrl(existing.baseUrl);
+        if (!vault[prevKey]) vault[prevKey] = existing.apiKey;
+      }
+      const providerKey = getProviderKeyFromBaseUrl(cleanBaseUrl);
+      if (typeof p.apiKey === "string" && p.apiKey.trim()) {
+        vault[providerKey] = p.apiKey.trim();
+      }
+
+      const presets = parseSavedPresets(existing?.savedPresets);
+      const presetId =
+        p.id && !p.id.startsWith("builtin-")
+          ? p.id
+          : `custom-${Date.now().toString(36)}`;
+      const nextPreset: AiPreset = {
+        id: presetId,
+        name: p.name.trim(),
+        baseUrl: cleanBaseUrl,
+        model: p.model.trim(),
+        fastModel: p.fastModel?.trim() || "",
+        contextWindow: p.contextWindow,
+        timeoutSeconds: p.timeoutSeconds,
+        temperature: p.temperature,
+        isBuiltIn: false,
+      };
+      const idx = presets.findIndex((item) => item.id === presetId);
+      if (idx >= 0) presets[idx] = nextPreset;
+      else presets.unshift(nextPreset);
+
+      const restoredKey = vault[providerKey] ?? null;
+      const saved = await prisma.aiConfig.upsert({
+        where: { userId: user.id },
+        create: {
+          userId: user.id,
+          baseUrl: cleanBaseUrl,
+          apiKey: restoredKey,
+          providerApiKeys: JSON.stringify(vault),
+          savedPresets: JSON.stringify(presets),
+          activePresetId: p.activate ? nextPreset.id : null,
+          model: nextPreset.model,
+          fastModel: nextPreset.fastModel || null,
+          contextWindow: nextPreset.contextWindow,
+          timeoutSeconds: nextPreset.timeoutSeconds,
+          temperature: nextPreset.temperature,
+        },
+        update: {
+          providerApiKeys: JSON.stringify(vault),
+          savedPresets: JSON.stringify(presets),
+          ...(p.activate
+            ? {
+                baseUrl: cleanBaseUrl,
+                apiKey: restoredKey,
+                activePresetId: nextPreset.id,
+                model: nextPreset.model,
+                fastModel: nextPreset.fastModel || null,
+                contextWindow: nextPreset.contextWindow,
+                timeoutSeconds: nextPreset.timeoutSeconds,
+                temperature: nextPreset.temperature,
+              }
+            : {}),
+        },
+      });
+
+      return NextResponse.json({
+        preset: nextPreset,
+        ...serializeConfigResponse({
+          aiEnabled: saved.aiEnabled,
+          baseUrl: saved.baseUrl,
+          apiKey: saved.apiKey,
+          providerApiKeys: vault,
+          savedPresets: presets,
+          activePresetId: saved.activePresetId,
+          model: saved.model,
+          fastModel: saved.fastModel,
+          contextWindow: saved.contextWindow,
+          timeoutSeconds: saved.timeoutSeconds,
+          customInstructions: saved.customInstructions,
+          temperature: saved.temperature,
+          debugMode: saved.debugMode,
+        }),
+      });
+    }
+
+    if (action === "delete_preset") {
+      const presetId = typeof body.presetId === "string" ? body.presetId : "";
+      const existing = await prisma.aiConfig.findUnique({
+        where: { userId: user.id },
+      });
+      if (!existing) {
+        return NextResponse.json({ error: "Config not found" }, { status: 404 });
+      }
+      const presets = parseSavedPresets(existing.savedPresets).filter(
+        (p) => p.id !== presetId,
+      );
+      const saved = await prisma.aiConfig.update({
+        where: { userId: user.id },
+        data: {
+          savedPresets: JSON.stringify(presets),
+          ...(existing.activePresetId === presetId
+            ? { activePresetId: null }
+            : {}),
+        },
+      });
+      const vault = parseProviderApiKeys(saved.providerApiKeys);
+      return NextResponse.json(
+        serializeConfigResponse({
+          aiEnabled: saved.aiEnabled,
+          baseUrl: saved.baseUrl,
+          apiKey: saved.apiKey,
+          providerApiKeys: vault,
+          savedPresets: presets,
+          activePresetId: saved.activePresetId,
+          model: saved.model,
+          fastModel: saved.fastModel,
+          contextWindow: saved.contextWindow,
+          timeoutSeconds: saved.timeoutSeconds,
+          customInstructions: saved.customInstructions,
+          temperature: saved.temperature,
+          debugMode: saved.debugMode,
+        }),
+      );
+    }
+
+    if (action === "apply_preset") {
+      const presetId = typeof body.presetId === "string" ? body.presetId : "";
+      const existing = await prisma.aiConfig.findUnique({
+        where: { userId: user.id },
+      });
+      const savedPresets = parseSavedPresets(existing?.savedPresets);
+      const targetPreset =
+        savedPresets.find((p) => p.id === presetId) ||
+        BUILTIN_AI_PRESETS.find((p) => p.id === presetId);
+
+      if (!targetPreset) {
+        return NextResponse.json({ error: "Preset not found" }, { status: 404 });
+      }
+
+      const vault = parseProviderApiKeys(existing?.providerApiKeys);
+      if (existing?.apiKey && existing.baseUrl) {
+        const prevKey = getProviderKeyFromBaseUrl(existing.baseUrl);
+        if (!vault[prevKey]) vault[prevKey] = existing.apiKey;
+      }
+
+      const cleanBaseUrl = targetPreset.baseUrl.replace(/\/+$/, "");
+      const providerKey = getProviderKeyFromBaseUrl(cleanBaseUrl);
+      const restoredKey = vault[providerKey] ?? null;
+
+      const saved = await prisma.aiConfig.upsert({
+        where: { userId: user.id },
+        create: {
+          userId: user.id,
+          baseUrl: cleanBaseUrl,
+          apiKey: restoredKey,
+          providerApiKeys: JSON.stringify(vault),
+          savedPresets: JSON.stringify(savedPresets),
+          activePresetId: targetPreset.id,
+          model: targetPreset.model,
+          fastModel: targetPreset.fastModel?.trim() || null,
+          contextWindow: targetPreset.contextWindow,
+          timeoutSeconds: targetPreset.timeoutSeconds,
+          temperature: targetPreset.temperature,
+        },
+        update: {
+          baseUrl: cleanBaseUrl,
+          apiKey: restoredKey,
+          providerApiKeys: JSON.stringify(vault),
+          activePresetId: targetPreset.id,
+          model: targetPreset.model,
+          fastModel: targetPreset.fastModel?.trim() || null,
+          contextWindow: targetPreset.contextWindow,
+          timeoutSeconds: targetPreset.timeoutSeconds,
+          temperature: targetPreset.temperature,
+        },
+      });
+
+      const needsApiKey = isCloudProviderUrl(cleanBaseUrl) && !restoredKey;
+
+      return NextResponse.json({
+        preset: targetPreset,
+        needsApiKey,
+        ...serializeConfigResponse({
+          aiEnabled: saved.aiEnabled,
+          baseUrl: saved.baseUrl,
+          apiKey: saved.apiKey,
+          providerApiKeys: vault,
+          savedPresets,
+          activePresetId: saved.activePresetId,
+          model: saved.model,
+          fastModel: saved.fastModel,
+          contextWindow: saved.contextWindow,
+          timeoutSeconds: saved.timeoutSeconds,
+          customInstructions: saved.customInstructions,
+          temperature: saved.temperature,
+          debugMode: saved.debugMode,
+        }),
+      });
+    }
+
     if (action === "list_models") {
       const cfg = await getUserAiConfig(user.id);
       const baseUrl = (
@@ -143,10 +427,11 @@ export async function POST(request: NextRequest) {
           ? body.baseUrl.trim()
           : cfg.baseUrl
       ).replace(/\/+$/, "");
+      const providerKey = getProviderKeyFromBaseUrl(baseUrl);
       const apiKey =
         typeof body.apiKey === "string" && body.apiKey.trim()
           ? body.apiKey.trim()
-          : cfg.apiKey;
+          : cfg.providerApiKeys[providerKey] || cfg.apiKey;
 
       const res = await fetch(`${baseUrl}/models`, {
         headers: {

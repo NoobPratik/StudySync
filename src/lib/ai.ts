@@ -9,6 +9,12 @@ import { resolveTimeZone } from "./timezone";
 import { extractTextFromBuffer } from "./document-parser";
 import { AI_PROMPTS } from "./ai-prompts";
 import { ensureActiveTerm } from "./terms";
+import {
+  getProviderKeyFromBaseUrl,
+  parseProviderApiKeys,
+  parseSavedPresets,
+  type AiPreset,
+} from "./ai-presets";
 import type { AiToolCall, AiToolDefinition } from "./note-tools";
 
 const UPLOAD_ROOT = path.resolve(
@@ -135,6 +141,9 @@ export interface AiConfigData {
   aiEnabled: boolean;
   baseUrl: string;
   apiKey: string | null;
+  providerApiKeys: Record<string, string>;
+  savedPresets: AiPreset[];
+  activePresetId: string | null;
   model: string;
   fastModel: string | null;
   contextWindow: number;
@@ -293,10 +302,22 @@ export function compactChatHistory(
 
 export async function getUserAiConfig(userId: string): Promise<AiConfigData> {
   const cfg = await prisma.aiConfig.findUnique({ where: { userId } });
+  const baseUrl = (cfg?.baseUrl || "http://localhost:11434/v1").replace(/\/+$/, "");
+  const providerApiKeys = parseProviderApiKeys(cfg?.providerApiKeys);
+  const providerKey = getProviderKeyFromBaseUrl(baseUrl);
+  // Seed vault from legacy single apiKey column if needed
+  if (cfg?.apiKey && !providerApiKeys[providerKey]) {
+    providerApiKeys[providerKey] = cfg.apiKey;
+  }
+  const resolvedApiKey = cfg?.apiKey || providerApiKeys[providerKey] || null;
+
   return {
     aiEnabled: cfg?.aiEnabled ?? true,
-    baseUrl: (cfg?.baseUrl || "http://localhost:11434/v1").replace(/\/+$/, ""),
-    apiKey: cfg?.apiKey || null,
+    baseUrl,
+    apiKey: resolvedApiKey,
+    providerApiKeys,
+    savedPresets: parseSavedPresets(cfg?.savedPresets),
+    activePresetId: cfg?.activePresetId || null,
     model: cfg?.model || "qwen3.5:9b",
     fastModel: cfg?.fastModel || null,
     contextWindow: cfg?.contextWindow ?? 32768,

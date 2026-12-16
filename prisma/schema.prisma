@@ -122,6 +122,9 @@ model AiConfig {
   aiEnabled          Boolean @default(true) // Master toggle: disable all AI features to use purely as notes & deadline manager
   baseUrl            String  @default("http://localhost:11434/v1")
   apiKey             String?
+  providerApiKeys    String? // JSON map of providerKey -> saved API key so switching between Gemini/OpenAI/Local preserves keys
+  savedPresets       String? // JSON array of user-saved AI presets
+  activePresetId     String? // Currently active built-in or custom preset ID
   model              String  @default("qwen3.5:9b")
   fastModel          String? // Optional smaller/faster model for categorization & quick extraction
   contextWindow      Int     @default(32768) // Model usable context window in tokens (e.g. 32768, 65536, 131072, 262144)
@@ -137,14 +140,15 @@ model AiConfig {
 }
 
 model ChatThread {
-  id        String   @id @default(cuid())
-  userId    String
-  termId    String?
-  subjectId String?
-  moduleId  String?
-  topicId   String?
-  mode      String   @default("COURSE") // TOPIC_STUDY | COURSE
-  title     String
+  id              String   @id @default(cuid())
+  userId          String
+  termId          String?
+  subjectId       String?
+  moduleId        String?
+  topicId         String?
+  mode            String   @default("COURSE") // TOPIC_STUDY | COURSE
+  title           String
+  attachmentsJson String?  // JSON array of attached docs/notes persisted for follow-up turns in this thread
 
   user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   term     AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
