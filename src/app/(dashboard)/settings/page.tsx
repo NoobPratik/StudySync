@@ -146,12 +146,12 @@ const SETTINGS_NAV: Array<{
 ];
 
 function previewDynamicBudgets(contextWindow: number) {
-  const ctx = Math.max(4096, Math.min(2097152, Math.round(contextWindow || 32768)));
+  const ctx = Math.max(8192, Math.min(1048576, Math.round(contextWindow || 32768)));
   const scale = ctx / 32768;
   const clamp = (val: number, min: number, max: number) =>
     Math.round(Math.max(min, Math.min(max, val)));
-  const extractChunkChars = clamp(6200 * Math.min(scale, 3.2), 4000, 20000);
-  const tutorMaterialChars = clamp(6800 * Math.min(scale, 3.5), 4200, 24000);
+  const extractChunkChars = clamp(6200 * Math.min(scale, 2.5), 4000, 15500);
+  const tutorMaterialChars = clamp(12000 * scale, 5000, 48000);
   return { extractChunkChars, tutorMaterialChars };
 }
 

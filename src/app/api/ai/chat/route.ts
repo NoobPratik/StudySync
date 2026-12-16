@@ -6,6 +6,7 @@ import {
   buildCourseStudyContext,
   callAiChat,
   callAiChatStream,
+  compactChatHistory,
   computeAiBudgets,
   formatMessagesForLog,
   getStudentProfileContext,
@@ -29,7 +30,7 @@ const THREAD_INCLUDE = {
     },
   },
   topic: { select: { id: true, name: true, isCompleted: true, order: true } },
-  messages: { orderBy: { createdAt: "asc" as const } },
+  messages: { orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }] },
 };
 
 export async function GET() {
@@ -94,13 +95,40 @@ export async function POST(request: NextRequest) {
     let thread = threadId
       ? await prisma.chatThread.findFirst({
           where: { id: threadId, userId: user.id },
-          include: { messages: { orderBy: { createdAt: "asc" }, take: 12 } },
+          include: {
+            messages: {
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              take: 100,
+            },
+          },
         })
       : null;
 
-    const effectiveSubjectId = reqSubjectId ?? thread?.subjectId ?? null;
-    const effectiveModuleId = reqModuleId ?? thread?.moduleId ?? null;
-    const effectiveTopicId = reqTopicId ?? thread?.topicId ?? null;
+    const chronologicalMessages = thread
+      ? [...thread.messages].reverse()
+      : [];
+
+    // Enforce single-topic thread isolation: if user switched topics (or moved
+    // between general chat and a specific topic), start a fresh thread so the
+    // previous topic's conversation stays clean and re-learnable on its own.
+    if (thread && chronologicalMessages.length > 0) {
+      const switchedTopic =
+        (reqTopicId !== undefined &&
+          reqTopicId !== null &&
+          reqTopicId !== thread.topicId) ||
+        (reqTopicId === null && thread.topicId !== null);
+      if (switchedTopic) {
+        thread = null;
+      }
+    }
+
+    const activeChronologicalMessages = thread ? chronologicalMessages : [];
+    const effectiveSubjectId =
+      reqSubjectId !== undefined ? reqSubjectId : thread?.subjectId ?? null;
+    const effectiveModuleId =
+      reqModuleId !== undefined ? reqModuleId : thread?.moduleId ?? null;
+    const effectiveTopicId =
+      reqTopicId !== undefined ? reqTopicId : thread?.topicId ?? null;
 
     const queryText = rawMessage.trim();
     if (action === "chat" && !queryText) {
@@ -117,9 +145,27 @@ export async function POST(request: NextRequest) {
     ]);
     const budgets = computeAiBudgets(cfg.contextWindow);
 
+    // Enrich retrieval query for short conversational follow-ups (e.g. "ok give me the answers")
+    // when no topicId is pinned so note search stays anchored to the chat's subject/concept.
+    const isShortFollowUp =
+      activeChronologicalMessages.length > 0 &&
+      (queryText.length < 70 ||
+        /\b(answer|answers|hint|hints|solution|solutions|check|grade|again|q\d+)\b/i.test(
+          queryText,
+        ));
+    const retrievalQuery =
+      !effectiveTopicId && isShortFollowUp
+        ? [
+            queryText,
+            ...activeChronologicalMessages
+              .slice(-4)
+              .map((m) => m.content.slice(0, 180)),
+          ].join(" ")
+        : queryText || "explain topic";
+
     const studyCtx = await buildCourseStudyContext({
       userId: user.id,
-      query: queryText || "explain topic",
+      query: retrievalQuery,
       subjectId: effectiveSubjectId,
       moduleId: effectiveModuleId,
       topicId: effectiveTopicId,
@@ -138,10 +184,17 @@ export async function POST(request: NextRequest) {
     let aiRequest: ReturnType<typeof AI_PROMPTS.courseChat>;
     let webSources: Array<{ title: string; url: string; snippet: string }> = [];
 
-    const historyMessages = (thread?.messages || []).map((m) => ({
-      role: m.role as "user" | "assistant",
-      content: m.content,
-    }));
+    const historyMessages = compactChatHistory(
+      activeChronologicalMessages.map((m) => ({
+        role: m.role as "user" | "assistant",
+        content: m.content,
+      })),
+      {
+        maxChars: budgets.tutorHistoryChars,
+        maxMessages: budgets.tutorHistoryMaxMessages,
+        minRecentVerbatim: 8,
+      },
+    );
 
     const hasUploadedNotes = studyCtx.notesInventory.length > 0;
     const notesInventoryText = studyCtx.notesInventory
@@ -178,6 +231,8 @@ export async function POST(request: NextRequest) {
         pageHint: pageHintText,
         hasUploadedNotes,
         regenerateHint: action === "regenerate",
+        customInstructions: cfg.customInstructions,
+        history: historyMessages,
         think,
       });
     } else if (
@@ -194,6 +249,7 @@ export async function POST(request: NextRequest) {
         materialExcerpts: studyCtx.materialExcerpts,
         notesInventory: notesInventoryText,
         hasUploadedNotes,
+        customInstructions: cfg.customInstructions,
         history: historyMessages,
         think,
       });
@@ -211,6 +267,7 @@ export async function POST(request: NextRequest) {
         materialExcerpts: studyCtx.materialExcerpts,
         notesInventory: notesInventoryText,
         hasUploadedNotes,
+        customInstructions: cfg.customInstructions,
         history: historyMessages,
         think,
       });
@@ -238,6 +295,7 @@ export async function POST(request: NextRequest) {
         topicLabel: studyCtx.topic?.name || null,
         pageHint: pageHintText,
         studentProfileLine: studentProfile.summaryLine,
+        customInstructions: cfg.customInstructions,
         syllabusContext: studyCtx.syllabusContext,
         materialExcerpts: studyCtx.materialExcerpts,
         notesInventory: notesInventoryText,
@@ -249,11 +307,16 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const threadTitle = studyCtx.module && studyCtx.subject
-      ? `${studyCtx.subject.code || studyCtx.subject.name} — ${studyCtx.module.name}`.slice(0, 72)
-      : studyCtx.subject
-        ? `${studyCtx.subject.name}: ${userDisplayMessage}`.slice(0, 72)
-        : userDisplayMessage.slice(0, 60);
+    const subjectTag = studyCtx.subject
+      ? studyCtx.subject.code || studyCtx.subject.name
+      : null;
+    const threadTitle = studyCtx.topic
+      ? `${studyCtx.topic.name}${subjectTag ? ` — ${subjectTag}` : ""}`.slice(0, 80)
+      : studyCtx.module && studyCtx.subject
+        ? `${studyCtx.subject.code || studyCtx.subject.name} — ${studyCtx.module.name}`.slice(0, 80)
+        : studyCtx.subject
+          ? `${studyCtx.subject.name}: ${userDisplayMessage}`.slice(0, 80)
+          : userDisplayMessage.slice(0, 72);
 
     if (!thread) {
       thread = await prisma.chatThread.create({
@@ -339,6 +402,7 @@ export async function POST(request: NextRequest) {
               ...aiRequest,
               tools: noteTools ? NOTE_READER_TOOLS : undefined,
               onToolCall: noteTools ? noteTools.execute : undefined,
+              maxToolRounds: 5,
               onThinking: (text) => sendEvent("thinking", { text }),
               onToken: (text) => sendEvent("token", { text }),
             });
@@ -353,12 +417,16 @@ export async function POST(request: NextRequest) {
               model,
             });
 
+            const userCreatedAt = new Date();
+            const assistantCreatedAt = new Date(userCreatedAt.getTime() + 1);
+
             await prisma.chatMessage.createMany({
               data: [
                 {
                   threadId: activeThreadId,
                   role: "user",
                   content: userDisplayMessage,
+                  createdAt: userCreatedAt,
                   metadata: JSON.stringify({
                     action,
                     topicId: studyCtx.topic?.id || null,
@@ -369,6 +437,7 @@ export async function POST(request: NextRequest) {
                   threadId: activeThreadId,
                   role: "assistant",
                   content: reply,
+                  createdAt: assistantCreatedAt,
                   metadata: msgMeta,
                 },
               ],
@@ -423,11 +492,15 @@ export async function POST(request: NextRequest) {
       ...aiRequest,
       tools: syncNoteTools ? NOTE_READER_TOOLS : undefined,
       onToolCall: syncNoteTools ? syncNoteTools.execute : undefined,
+      maxToolRounds: 5,
     });
 
     const finalOpenedNotes = syncNoteTools
       ? syncNoteTools.getOpenedNotes()
       : studyCtx.openedNotes;
+
+    const userCreatedAt = new Date();
+    const assistantCreatedAt = new Date(userCreatedAt.getTime() + 1);
 
     await prisma.chatMessage.createMany({
       data: [
@@ -435,6 +508,7 @@ export async function POST(request: NextRequest) {
           threadId: thread.id,
           role: "user",
           content: userDisplayMessage,
+          createdAt: userCreatedAt,
           metadata: JSON.stringify({
             action,
             topicId: studyCtx.topic?.id || null,
@@ -445,6 +519,7 @@ export async function POST(request: NextRequest) {
           threadId: thread.id,
           role: "assistant",
           content: reply,
+          createdAt: assistantCreatedAt,
           metadata: JSON.stringify({
             ...baseMetadata,
             openedNotes: finalOpenedNotes,

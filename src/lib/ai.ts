@@ -148,6 +148,8 @@ export interface DynamicAiBudgets {
   contextWindow: number;
   scale: number;
   tutorMaterialChars: number;
+  tutorHistoryChars: number;
+  tutorHistoryMaxMessages: number;
   assignmentMaterialChars: number;
   flashcardNotesChars: number;
   mockExamNotesChars: number;
@@ -174,17 +176,119 @@ export function computeAiBudgets(contextWindow = 32768): DynamicAiBudgets {
   return {
     contextWindow: safeWindow,
     scale,
-    tutorMaterialChars: clampNum(6500 * scale, 3500, 32000),
-    assignmentMaterialChars: clampNum(6500 * scale, 3500, 32000),
-    flashcardNotesChars: clampNum(5500 * scale, 3000, 24000),
-    mockExamNotesChars: clampNum(6000 * scale, 3500, 28000),
-    mockExamSampleChars: clampNum(5500 * scale, 3500, 24000),
-    extractChunkChars: clampNum(5500 * Math.min(scale, 1.75), 4000, 9600),
+    tutorMaterialChars: clampNum(12000 * scale, 5000, 48000),
+    tutorHistoryChars: clampNum(18000 * scale, 8000, 72000),
+    tutorHistoryMaxMessages: clampNum(24 * Math.min(scale, 2.5), 12, 60),
+    assignmentMaterialChars: clampNum(12000 * scale, 5000, 48000),
+    flashcardNotesChars: clampNum(9000 * scale, 4000, 36000),
+    mockExamNotesChars: clampNum(11000 * scale, 4500, 40000),
+    mockExamSampleChars: clampNum(9000 * scale, 4000, 36000),
+    extractChunkChars: clampNum(6200 * Math.min(scale, 2.5), 4000, 15500),
     extractMaxChunks: clampNum(8 / Math.min(scale, 1.5), 4, 10),
-    whatsappChars: clampNum(12000 * Math.min(scale, 3.0), 7000, 36000),
-    maxThinkingChars: clampNum(18000 * Math.min(scale, 2.5), 12000, 45000),
+    whatsappChars: clampNum(14000 * Math.min(scale, 3.0), 7000, 42000),
+    maxThinkingChars: clampNum(20000 * Math.min(scale, 2.5), 12000, 50000),
     outputScale: Math.min(2.0, Math.max(0.8, Math.sqrt(scale))),
   };
+}
+
+function summarizeMessageForCompaction(
+  role: "user" | "assistant",
+  content: string,
+  maxLineChars = 280,
+): string {
+  const cleaned = content.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  if (role === "user") {
+    return `- Student: ${cleaned.slice(0, maxLineChars)}${cleaned.length > maxLineChars ? "..." : ""}`;
+  }
+  const headings = Array.from(content.matchAll(/^#{1,4}\s+(.+)$/gm))
+    .map((m) => m[1].trim())
+    .slice(0, 4);
+  const questionMatches = Array.from(content.matchAll(/(?:^|\n)\s*(?:Q\d+|\d+[.)])\s+([^\n]{8,140})/g))
+    .map((m) => m[1].trim())
+    .slice(0, 4);
+  const parts: string[] = [];
+  if (headings.length > 0) parts.push(`Sections: ${headings.join("; ")}`);
+  if (questionMatches.length > 0) parts.push(`Questions: ${questionMatches.join(" | ")}`);
+  const snippet = cleaned.slice(0, maxLineChars);
+  parts.push(snippet + (cleaned.length > maxLineChars ? "..." : ""));
+  return `- Tutor: ${parts.join(" — ")}`;
+}
+
+/**
+ * Compacts chat history within the context budget while preserving the most
+ * recent conversation turns verbatim so follow-ups ("give me the answers",
+ * "explain Q2", quiz grading) always retain full immediate context.
+ */
+export function compactChatHistory(
+  history: Array<{ role: "user" | "assistant"; content: string }>,
+  options: { maxChars: number; maxMessages?: number; minRecentVerbatim?: number },
+): Array<{ role: "user" | "assistant"; content: string }> {
+  const clean = history
+    .map((m) => ({ role: m.role, content: (m.content || "").trim() }))
+    .filter((m) => Boolean(m.content));
+
+  if (clean.length === 0) return [];
+
+  const maxChars = Math.max(2000, options.maxChars);
+  const maxMessages = Math.max(6, options.maxMessages ?? 48);
+  const totalChars = clean.reduce((sum, m) => sum + m.content.length, 0);
+
+  if (clean.length <= maxMessages && totalChars <= maxChars) {
+    return clean;
+  }
+
+  const minRecent = Math.min(clean.length, options.minRecentVerbatim ?? 6);
+  const recentBudget = Math.floor(maxChars * 0.78);
+  const recent: Array<{ role: "user" | "assistant"; content: string }> = [];
+  let recentChars = 0;
+
+  for (let i = clean.length - 1; i >= 0; i--) {
+    const msg = clean[i];
+    const mustKeep = recent.length < minRecent;
+    if (
+      !mustKeep &&
+      (recent.length >= maxMessages - 2 || recentChars + msg.content.length > recentBudget)
+    ) {
+      break;
+    }
+    const clampedContent =
+      msg.content.length > Math.floor(maxChars * 0.45)
+        ? `${msg.content.slice(0, Math.floor(maxChars * 0.45))}\n...[trimmed earlier long message]`
+        : msg.content;
+    recent.unshift({ role: msg.role, content: clampedContent });
+    recentChars += clampedContent.length;
+  }
+
+  const olderCount = clean.length - recent.length;
+  if (olderCount <= 0) return recent;
+
+  const summaryBudget = Math.max(800, maxChars - recentChars - 200);
+  const older = clean.slice(0, olderCount);
+  const summaryLines: string[] = [];
+  let usedSummary = 0;
+
+  for (const m of older) {
+    const line = summarizeMessageForCompaction(m.role, m.content);
+    if (!line) continue;
+    if (usedSummary + line.length + 1 > summaryBudget) break;
+    summaryLines.push(line);
+    usedSummary += line.length + 1;
+  }
+
+  if (summaryLines.length === 0) return recent;
+
+  return [
+    {
+      role: "user",
+      content: `[Earlier conversation summary (${olderCount} earlier message(s) in this chat)]\n${summaryLines.join("\n")}`,
+    },
+    {
+      role: "assistant",
+      content: "Understood. I have the summary of our earlier discussion and will continue seamlessly from the recent messages below.",
+    },
+    ...recent,
+  ];
 }
 
 export async function getUserAiConfig(userId: string): Promise<AiConfigData> {
@@ -2042,7 +2146,7 @@ async function extractTopicSpanFromNote(options: {
   let endIdx = startIdx;
   let runningLen = segments[startIdx].text.length;
 
-  for (let i = startIdx + 1; i < segments.length && i <= startIdx + 12; i++) {
+  for (let i = startIdx + 1; i < segments.length && i <= startIdx + 32; i++) {
     // Check if any immediate next topic clearly starts here
     let nextStartsHere = false;
     for (const nt of nextTopics.slice(0, 2)) {
@@ -2054,7 +2158,7 @@ async function extractTopicSpanFromNote(options: {
     }
     if (nextStartsHere && i > startIdx + 1) break;
 
-    if (runningLen + segments[i].text.length > maxChars * 1.35 && i > startIdx + 2) {
+    if (runningLen + segments[i].text.length > maxChars * 1.25 && i > startIdx + 2) {
       break;
     }
     endIdx = i;
@@ -2160,7 +2264,7 @@ function extractQuerySpanFromNote(
   }
 
   const chosenIndices = new Set<number>();
-  for (const peak of ranked.slice(0, 3)) {
+  for (const peak of ranked.slice(0, 6)) {
     for (
       let j = Math.max(0, peak.idx - 1);
       j <= Math.min(segments.length - 1, peak.idx + 1);
@@ -2580,6 +2684,13 @@ export async function buildCourseStudyContext(options: {
   const allowFastFallback = Boolean(aiConfig.fastModel?.trim());
 
   if (activeTopic) {
+    const nextTopicNames = activeModule
+      ? activeModule.topics
+        .slice((topicMeta?.index ?? 0) + 1)
+        .map((t) => t.name)
+      : [];
+    const usedNoteIds = new Set<string>();
+
     // Fast exact-page lookup when startPage/endPage were captured during topic extraction
     if (activeTopic.startPage != null) {
       const targetNoteItem =
@@ -2593,9 +2704,10 @@ export async function buildCourseStudyContext(options: {
           targetNoteItem.text,
           activeTopic.startPage,
           endP,
-          Math.min(remainingBudget, Math.round(maxMaterialChars * 0.88)),
+          Math.min(remainingBudget, Math.round(maxMaterialChars * 0.72)),
         );
         if (pageExcerpt) {
+          usedNoteIds.add(targetNoteItem.note.id);
           openedNotes.push({
             id: targetNoteItem.note.id,
             title: targetNoteItem.note.title,
@@ -2610,37 +2722,33 @@ export async function buildCourseStudyContext(options: {
       }
     }
 
-    if (excerptBlocks.length === 0) {
-      const nextTopicNames = activeModule
-        ? activeModule.topics
-          .slice((topicMeta?.index ?? 0) + 1)
-          .map((t) => t.name)
-        : [];
+    // Pull primary or supplementary excerpts from remaining matching notes within budget
+    for (const item of loadedNotes.slice(0, 3)) {
+      if (usedNoteIds.has(item.note.id)) continue;
+      if (remainingBudget < (excerptBlocks.length === 0 ? 500 : 2200)) break;
+      const { excerpt, confidence } = await extractTopicSpanFromNote({
+        userId,
+        noteText: cleanPdfWhitespace(item.text),
+        topicName: activeTopic.name,
+        nextTopics: nextTopicNames,
+        maxChars: Math.min(remainingBudget, Math.round(maxMaterialChars * 0.7)),
+        allowFastModelFallback:
+          allowFastFallback && excerptBlocks.length === 0,
+      });
 
-      for (const item of loadedNotes.slice(0, 2)) {
-        if (remainingBudget < 500) break;
-        const { excerpt, confidence } = await extractTopicSpanFromNote({
-          userId,
-          noteText: cleanPdfWhitespace(item.text),
-          topicName: activeTopic.name,
-          nextTopics: nextTopicNames,
-          maxChars: Math.min(remainingBudget, Math.round(maxMaterialChars * 0.8)),
-          allowFastModelFallback:
-            allowFastFallback && excerptBlocks.length === 0,
+      const minConf = excerptBlocks.length === 0 ? 0 : 16;
+      if (excerpt && (confidence > minConf || (excerptBlocks.length === 0 && confidence === 0))) {
+        usedNoteIds.add(item.note.id);
+        openedNotes.push({
+          id: item.note.id,
+          title: item.note.title,
+          fileName: item.note.fileName,
+          subjectName: item.note.subject?.name || null,
         });
-
-        if (excerpt && (confidence > 0 || excerptBlocks.length === 0)) {
-          openedNotes.push({
-            id: item.note.id,
-            title: item.note.title,
-            fileName: item.note.fileName,
-            subjectName: item.note.subject?.name || null,
-          });
-          excerptBlocks.push(
-            `[Source: ${item.note.title} (${item.note.fileName})]\n${excerpt}`,
-          );
-          remainingBudget -= excerpt.length;
-        }
+        excerptBlocks.push(
+          `[Source: ${item.note.title} (${item.note.fileName})]\n${excerpt}`,
+        );
+        remainingBudget -= excerpt.length;
       }
     }
   } else {

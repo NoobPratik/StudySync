@@ -20,6 +20,7 @@ import {
   Bot,
   ArrowUp,
   ArrowDown,
+  GripVertical,
   Pencil,
   Check,
   X,
@@ -128,11 +129,13 @@ export default function ProgressPage() {
   const [syllabusImportMode, setSyllabusImportMode] = useState<"append" | "replace">("append");
   const [savingSyllabus, setSavingSyllabus] = useState(false);
 
-  // Inline topic & module rename
+  // Inline topic & module rename + module drag reorder
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
   const [editingTopicName, setEditingTopicName] = useState("");
   const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
   const [editingModuleName, setEditingModuleName] = useState("");
+  const [draggedModuleId, setDraggedModuleId] = useState<string | null>(null);
+  const [dragOverModuleId, setDragOverModuleId] = useState<string | null>(null);
 
   // Subject Modal
   const [subjectModal, setSubjectModal] = useState(false);
@@ -549,6 +552,69 @@ export default function ProgressPage() {
       toast.error("Failed to reorder topic");
       loadData();
     }
+  }
+
+  async function persistModuleOrder(
+    subjectId: string,
+    reorderedModules: ModuleItem[],
+  ) {
+    const updatedModules = reorderedModules.map((m, idx) => ({
+      ...m,
+      order: idx,
+    }));
+
+    setSubjects((prev) =>
+      prev.map((s) =>
+        s.id === subjectId ? { ...s, modules: updatedModules } : s,
+      ),
+    );
+
+    try {
+      const res = await fetch("/api/modules/reorder", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subjectId,
+          moduleIds: updatedModules.map((m) => m.id),
+        }),
+      });
+      if (!res.ok) throw new Error();
+      toast.success("Module order updated");
+    } catch {
+      toast.error("Failed to reorder modules");
+      loadData();
+    }
+  }
+
+  async function moveModule(
+    subject: SubjectItem,
+    moduleIndex: number,
+    direction: -1 | 1,
+  ) {
+    const targetIdx = moduleIndex + direction;
+    if (targetIdx < 0 || targetIdx >= subject.modules.length) return;
+    const reordered = [...subject.modules];
+    const [item] = reordered.splice(moduleIndex, 1);
+    reordered.splice(targetIdx, 0, item);
+    await persistModuleOrder(subject.id, reordered);
+  }
+
+  async function handleModuleDrop(
+    subject: SubjectItem,
+    sourceId: string,
+    targetId: string,
+  ) {
+    setDraggedModuleId(null);
+    setDragOverModuleId(null);
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const fromIdx = subject.modules.findIndex((m) => m.id === sourceId);
+    const toIdx = subject.modules.findIndex((m) => m.id === targetId);
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+    const reordered = [...subject.modules];
+    const [moved] = reordered.splice(fromIdx, 1);
+    reordered.splice(toIdx, 0, moved);
+    await persistModuleOrder(subject.id, reordered);
   }
 
   async function toggleModuleComplete(mod: ModuleItem) {
@@ -1280,8 +1346,48 @@ export default function ProgressPage() {
                     </Button>
                   </div>
                   <div className="divide-y divide-white/[0.06]">
-                    {activeSubject.modules.map((mod, mIdx) => (
-                      <div key={mod.id} className="p-5 space-y-2.5">
+                    {activeSubject.modules.map((mod, mIdx) => {
+                      const isDragging = draggedModuleId === mod.id;
+                      const isDragOver =
+                        dragOverModuleId === mod.id && draggedModuleId !== mod.id;
+                      return (
+                      <div
+                        key={mod.id}
+                        draggable={editingModuleId !== mod.id}
+                        onDragStart={(e) => {
+                          setDraggedModuleId(mod.id);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", mod.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (!draggedModuleId || draggedModuleId === mod.id) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dragOverModuleId !== mod.id) {
+                            setDragOverModuleId(mod.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverModuleId === mod.id) {
+                            setDragOverModuleId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const sourceId =
+                            draggedModuleId || e.dataTransfer.getData("text/plain");
+                          handleModuleDrop(activeSubject, sourceId, mod.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedModuleId(null);
+                          setDragOverModuleId(null);
+                        }}
+                        className={cn(
+                          "p-5 space-y-2.5 transition-colors",
+                          isDragging && "opacity-50 bg-primary/5",
+                          isDragOver && "bg-primary/10 ring-1 ring-inset ring-primary/50",
+                        )}
+                      >
                         <div className="flex items-center justify-between gap-2">
                           {editingModuleId === mod.id ? (
                             <form
@@ -1322,6 +1428,12 @@ export default function ProgressPage() {
                             </form>
                           ) : (
                             <h4 className="text-sm font-semibold text-foreground flex items-center gap-2 min-w-0">
+                              <span
+                                className="text-muted-foreground/70 hover:text-foreground cursor-grab active:cursor-grabbing shrink-0"
+                                title="Drag to reorder module"
+                              >
+                                <GripVertical className="h-4 w-4" />
+                              </span>
                               <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30 shrink-0">
                                 Unit {mIdx + 1}
                               </span>
@@ -1339,14 +1451,38 @@ export default function ProgressPage() {
                               </button>
                             </h4>
                           )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-[11px] shrink-0"
-                            onClick={() => setTopicTargetModuleId(mod.id)}
-                          >
-                            <Plus className="h-3 w-3" /> Add Topic
-                          </Button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {activeSubject.modules.length > 1 && (
+                              <div className="flex items-center">
+                                <button
+                                  type="button"
+                                  disabled={mIdx === 0}
+                                  onClick={() => moveModule(activeSubject, mIdx, -1)}
+                                  className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-25 cursor-pointer"
+                                  title="Move module up"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={mIdx === activeSubject.modules.length - 1}
+                                  onClick={() => moveModule(activeSubject, mIdx, 1)}
+                                  className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-25 cursor-pointer"
+                                  title="Move module down"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-[11px] shrink-0"
+                              onClick={() => setTopicTargetModuleId(mod.id)}
+                            >
+                              <Plus className="h-3 w-3" /> Add Topic
+                            </Button>
+                          </div>
                         </div>
                         {mod.topics.length === 0 ? (
                           <p className="text-xs text-muted-foreground">No syllabus topics entered yet.</p>
@@ -1356,16 +1492,20 @@ export default function ProgressPage() {
                           </p>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {activeSubject.modules.map((mod) => {
+                  {activeSubject.modules.map((mod, mIdx) => {
                     const modTotal = mod.topics.length;
                     const modDone = mod.topics.filter((t) => t.isCompleted).length;
                     const isModComplete = modTotal > 0 && modDone === modTotal;
                     const modExpanded = expandedModules[mod.id] ?? false;
+                    const isDragging = draggedModuleId === mod.id;
+                    const isDragOver =
+                      dragOverModuleId === mod.id && draggedModuleId !== mod.id;
 
                     const visibleTopics = mod.topics
                       .map((topic, index) => ({ topic, index }))
@@ -1380,9 +1520,47 @@ export default function ProgressPage() {
                     )?.id;
 
                     return (
-                      <div key={mod.id} className="studio-shell overflow-hidden">
-                        {/* Module Header */}
-                        <div className="px-4 py-3 bg-white/[0.02] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div
+                        key={mod.id}
+                        onDragOver={(e) => {
+                          if (!draggedModuleId || draggedModuleId === mod.id) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dragOverModuleId !== mod.id) {
+                            setDragOverModuleId(mod.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverModuleId === mod.id) {
+                            setDragOverModuleId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const sourceId =
+                            draggedModuleId || e.dataTransfer.getData("text/plain");
+                          handleModuleDrop(activeSubject, sourceId, mod.id);
+                        }}
+                        className={cn(
+                          "studio-shell overflow-hidden transition-all",
+                          isDragging && "opacity-50 ring-1 ring-primary/40",
+                          isDragOver && "ring-2 ring-primary/60 bg-primary/5",
+                        )}
+                      >
+                        {/* Module Header (draggable handle for reordering modules) */}
+                        <div
+                          draggable={editingModuleId !== mod.id}
+                          onDragStart={(e) => {
+                            setDraggedModuleId(mod.id);
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", mod.id);
+                          }}
+                          onDragEnd={() => {
+                            setDraggedModuleId(null);
+                            setDragOverModuleId(null);
+                          }}
+                          className="px-4 py-3 bg-white/[0.02] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
                           {editingModuleId === mod.id ? (
                             <form
                               onSubmit={(e) => {
@@ -1418,36 +1596,66 @@ export default function ProgressPage() {
                               </Button>
                             </form>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedModules((p) => ({
-                                  ...p,
-                                  [mod.id]: !modExpanded,
-                                }))
-                              }
-                              className="flex items-center gap-2 text-left cursor-pointer min-w-0 flex-1"
-                            >
-                              {modExpanded ? (
-                                <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
-                              ) : (
-                                <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-                              )}
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
                               <span
-                                className={cn(
-                                  "text-sm font-semibold truncate",
-                                  isModComplete && "text-emerald-400",
-                                )}
+                                className="text-muted-foreground/70 hover:text-foreground cursor-grab active:cursor-grabbing shrink-0 p-0.5"
+                                title="Drag to reorder module"
                               >
-                                {mod.name}
+                                <GripVertical className="h-4 w-4" />
                               </span>
-                              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground shrink-0">
-                                {modDone}/{modTotal}
-                              </span>
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedModules((p) => ({
+                                    ...p,
+                                    [mod.id]: !modExpanded,
+                                  }))
+                                }
+                                className="flex items-center gap-2 text-left cursor-pointer min-w-0 flex-1"
+                              >
+                                {modExpanded ? (
+                                  <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
+                                ) : (
+                                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                                )}
+                                <span
+                                  className={cn(
+                                    "text-sm font-semibold truncate",
+                                    isModComplete && "text-emerald-400",
+                                  )}
+                                >
+                                  {mod.name}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground shrink-0">
+                                  {modDone}/{modTotal}
+                                </span>
+                              </button>
+                            </div>
                           )}
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {activeSubject.modules.length > 1 && (
+                              <div className="flex items-center">
+                                <button
+                                  type="button"
+                                  disabled={mIdx === 0}
+                                  onClick={() => moveModule(activeSubject, mIdx, -1)}
+                                  className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-25 cursor-pointer"
+                                  title="Move module up"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={mIdx === activeSubject.modules.length - 1}
+                                  onClick={() => moveModule(activeSubject, mIdx, 1)}
+                                  className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-25 cursor-pointer"
+                                  title="Move module down"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            )}
                             {modTotal > 0 && (
                               <Button
                                 size="sm"

@@ -97,7 +97,7 @@ export const NOTE_READER_TOOLS: AiToolDefinition[] = [
           endPage: {
             type: "integer",
             description:
-              "1-based inclusive end page number (recommended span <= 6 pages per call).",
+              "1-based inclusive end page number (recommended span <= 8 pages per call).",
           },
           charOffset: {
             type: "integer",
@@ -453,10 +453,10 @@ export function createNoteToolExecutor(options: {
         markers.push({ page: Number(m[1]), index: m.index });
       }
 
-      const maxChars = 9500;
+      const maxChars = 14000;
       if (markers.length > 0 && args.charOffset === undefined) {
         const reqStart = Math.max(1, Number(args.startPage) || 1);
-        const reqEnd = Math.max(reqStart, Math.min(reqStart + 5, Number(args.endPage) || reqStart + 3));
+        const reqEnd = Math.max(reqStart, Math.min(reqStart + 7, Number(args.endPage) || reqStart + 4));
         const startMarker =
           markers.find((mk) => mk.page >= reqStart) || markers[markers.length - 1];
         const afterEndMarker = markers.find((mk) => mk.page > reqEnd);

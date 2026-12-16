@@ -29,6 +29,9 @@ import {
   ArrowRight,
   RotateCcw,
   PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
+  MessageSquare,
   X,
   BookOpen,
   Layers,
@@ -164,8 +167,37 @@ function ChatWorkspace() {
   const [lastWebSources, setLastWebSources] = useState<WebSource[]>([]);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<"ROADMAP" | "CHATS">("ROADMAP");
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const saved = localStorage.getItem("studysync_chat_sidebar_collapsed");
+        if (saved === "true") setSidebarCollapsed(true);
+      } catch {
+        // Ignore storage errors
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("studysync_chat_sidebar_collapsed", String(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
 
   const elapsed = useElapsedSeconds(sending);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -349,8 +381,17 @@ function ChatWorkspace() {
       const content = (opts.message ?? input).trim();
       if (opts.action === "chat" && !content) return;
 
-      const targetThreadId = opts.forceNewThread ? null : activeThreadId;
-      if (opts.forceNewThread) {
+      const activeThreadObj = threads.find((t) => t.id === activeThreadId) || null;
+      const switchedAwayFromThreadTopic = Boolean(
+        activeThreadObj &&
+          activeThreadObj.messages.length > 0 &&
+          (activeThreadObj.topicId || null) !== (resolvedTop || null),
+      );
+      const shouldStartNewThread =
+        Boolean(opts.forceNewThread) || switchedAwayFromThreadTopic;
+
+      const targetThreadId = shouldStartNewThread ? null : activeThreadId;
+      if (shouldStartNewThread) {
         setActiveThreadId(null);
       }
 
@@ -471,6 +512,7 @@ function ChatWorkspace() {
       selectedModuleId,
       selectedTopicId,
       input,
+      threads,
       activeThreadId,
       useWebSearch,
       useThinking,
@@ -602,13 +644,14 @@ function ChatWorkspace() {
 
     const nextTarget = nextUncompletedTopic;
     if (nextTarget && nextTarget.id !== selectedTopic.id) {
-      toast.success(`Completed "${selectedTopic.name}" — moving to "${nextTarget.name}"`);
+      toast.success(`Completed "${selectedTopic.name}" — starting new chat for "${nextTarget.name}"`);
       setSelectedTopicId(nextTarget.id);
       await sendTutorRequest({
         action: "explain",
         subjectId: selectedSubject.id,
         moduleId: selectedModule.id,
         topicId: nextTarget.id,
+        forceNewThread: true,
         displayLabel: `Explain: ${nextTarget.name}`,
       });
     } else {
@@ -624,6 +667,7 @@ function ChatWorkspace() {
       subjectId: selectedSubject.id,
       moduleId: selectedModule.id,
       topicId: nextTopicInModule.id,
+      forceNewThread: true,
       displayLabel: `Explain: ${nextTopicInModule.name}`,
     });
   }
@@ -632,11 +676,17 @@ function ChatWorkspace() {
     if (!selectedSubject || !selectedModule) return;
     setSelectedTopicId(topic.id);
     setMobileDrawerOpen(false);
+    const shouldForceNew = Boolean(
+      activeThread &&
+        activeThread.messages.length > 0 &&
+        activeThread.topicId !== topic.id,
+    );
     await sendTutorRequest({
       action: "explain",
       subjectId: selectedSubject.id,
       moduleId: selectedModule.id,
       topicId: topic.id,
+      forceNewThread: shouldForceNew,
       displayLabel: `Explain: ${topic.name}`,
     });
   }
@@ -700,9 +750,24 @@ function ChatWorkspace() {
     return items;
   }, [subjects]);
 
+  const threadsByTopicId = useMemo(() => {
+    const map = new Map<string, Thread>();
+    for (const t of threads) {
+      if (t.topicId && !map.has(t.topicId)) {
+        map.set(t.topicId, t);
+      }
+    }
+    return map;
+  }, [threads]);
+
+  const existingThreadsForSelectedTopic = useMemo(() => {
+    if (!selectedTopic) return [];
+    return threads.filter((t) => t.topicId === selectedTopic.id);
+  }, [threads, selectedTopic]);
+
   const sidebarContent = (
     <div className="flex flex-col h-full min-h-0">
-      <div className="p-3 border-b border-glass-border/60 flex items-center justify-between gap-2">
+      <div className="p-3 border-b border-glass-border/60 flex items-center justify-between gap-1.5">
         <div className="flex items-center rounded-lg bg-muted/60 p-0.5 flex-1">
           <button
             type="button"
@@ -738,6 +803,15 @@ function ChatWorkspace() {
         >
           <Plus className="h-4 w-4" />
         </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="hidden lg:inline-flex h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+          onClick={toggleSidebarCollapsed}
+          title="Collapse sidebar"
+        >
+          <PanelLeftClose className="h-4 w-4" />
+        </Button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-1.5 min-h-0">
@@ -759,6 +833,7 @@ function ChatWorkspace() {
               ) : (
                 selectedModule.topics.map((t, idx) => {
                   const isActive = selectedTopicId === t.id;
+                  const existingTopicThread = threadsByTopicId.get(t.id);
                   return (
                     <div
                       key={t.id}
@@ -788,6 +863,7 @@ function ChatWorkspace() {
                         onClick={() => handleExplainTopicFromRoadmap(t)}
                         disabled={sending}
                         className="flex-1 text-left min-w-0 cursor-pointer"
+                        title="Start a new chat explaining this topic"
                       >
                         <span className="text-[10px] font-mono text-muted-foreground mr-1.5">
                           {idx + 1}.
@@ -801,6 +877,21 @@ function ChatWorkspace() {
                           {t.name}
                         </span>
                       </button>
+                      {existingTopicThread && (
+                        <button
+                          type="button"
+                          onClick={() => selectThread(existingTopicThread)}
+                          className={cn(
+                            "mt-0.5 shrink-0 p-0.5 rounded hover:bg-primary/20 transition-colors cursor-pointer",
+                            activeThreadId === existingTopicThread.id
+                              ? "text-primary"
+                              : "text-muted-foreground hover:text-primary",
+                          )}
+                          title="Open existing chat for this topic to relearn"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -934,6 +1025,20 @@ function ChatWorkspace() {
           >
             <PanelLeft className="h-4 w-4" />
           </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0"
+            onClick={toggleSidebarCollapsed}
+            title={sidebarCollapsed ? "Show Topics & Chats sidebar" : "Collapse Topics & Chats sidebar"}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </Button>
           <div className="flex items-center gap-2 min-w-0">
             <div className="h-7 w-7 rounded-lg bg-primary/20 flex items-center justify-center shrink-0">
               <Bot className="h-4 w-4 text-primary" />
@@ -1007,6 +1112,9 @@ function ChatWorkspace() {
               setSelectedSubjectId(val);
               setSelectedModuleId("NONE");
               setSelectedTopicId("NONE");
+              if (activeThread && activeThread.subjectId !== (val === "AUTO" ? null : val)) {
+                setActiveThreadId(null);
+              }
             }}
           >
             <SelectTrigger className="h-8 text-xs min-w-[130px] sm:w-[190px]">
@@ -1033,6 +1141,9 @@ function ChatWorkspace() {
                 setSelectedModuleId(val);
                 setSelectedTopicId("NONE");
                 if (val !== "NONE") setSidebarTab("ROADMAP");
+                if (activeThread && activeThread.moduleId !== (val === "NONE" ? null : val)) {
+                  setActiveThreadId(null);
+                }
               }}
             >
               <SelectTrigger className="h-8 text-xs min-w-[130px] sm:w-[210px]">
@@ -1054,7 +1165,13 @@ function ChatWorkspace() {
           <div className="flex items-center gap-1.5 w-full sm:w-auto sm:flex-1 min-w-0">
             <Select
               value={selectedTopicId}
-              onValueChange={(val) => setSelectedTopicId(val)}
+              onValueChange={(val) => {
+                setSelectedTopicId(val);
+                const nextTopId = val === "NONE" ? null : val;
+                if (activeThread && (activeThread.topicId || null) !== nextTopId) {
+                  setActiveThreadId(null);
+                }
+              }}
             >
               <SelectTrigger className="h-8 text-xs w-full sm:max-w-[260px]">
                 <SelectValue placeholder="Select Topic..." />
@@ -1121,10 +1238,12 @@ function ChatWorkspace() {
           !isFullscreen && "border-x border-b border-glass-border/70 rounded-b-2xl bg-card/30",
         )}
       >
-        {/* Desktop Persistent Sidebar */}
-        <aside className="hidden lg:flex w-72 shrink-0 flex-col border-r border-glass-border/60 bg-muted/20 min-h-0">
-          {sidebarContent}
-        </aside>
+        {/* Desktop Collapsible Sidebar */}
+        {!sidebarCollapsed && (
+          <aside className="hidden lg:flex w-72 shrink-0 flex-col border-r border-glass-border/60 bg-muted/20 min-h-0">
+            {sidebarContent}
+          </aside>
+        )}
 
         {/* Mobile Drawer for Roadmap & Chats */}
         {mobileDrawerOpen && (
@@ -1160,7 +1279,7 @@ function ChatWorkspace() {
                 </div>
                 <div className="space-y-1.5">
                   <h2 className="text-lg font-semibold">
-                    Syllabus-Grounded Study Tutor
+                    {selectedTopic ? selectedTopic.name : "Syllabus-Grounded Study Tutor"}
                   </h2>
                   <p className="text-xs text-muted-foreground leading-relaxed">
                     Answers strictly from your uploaded PDFs &amp; course notes — no
@@ -1171,6 +1290,29 @@ function ChatWorkspace() {
                     or resume below.
                   </p>
                 </div>
+
+                {selectedTopic && existingThreadsForSelectedTopic.length > 0 && (
+                  <div className="w-full space-y-1.5 text-left">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Previous Chat{existingThreadsForSelectedTopic.length > 1 ? "s" : ""} For This Topic
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {existingThreadsForSelectedTopic.slice(0, 3).map((t) => (
+                        <Button
+                          key={t.id}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs gap-1.5 border-primary/40 text-primary"
+                          onClick={() => selectThread(t)}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          Resume: {t.title}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {quickContinueTargets.length > 0 && (
                   <div className="w-full space-y-2 text-left">
