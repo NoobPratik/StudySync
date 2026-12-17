@@ -406,7 +406,7 @@ export function Sidebar({ user }: SidebarProps) {
   return (
     <>
       {/* Mobile Top Bar */}
-      <div className="md:hidden sticky top-0 z-40 flex h-14 items-center justify-between border-b border-sidebar-border bg-sidebar/90 backdrop-blur-xl px-4">
+      <div className="app-shell-mobile-bar md:hidden sticky top-0 z-40 flex h-14 items-center justify-between border-b border-sidebar-border bg-sidebar/90 backdrop-blur-xl px-4">
         <Link href="/dashboard" className="flex items-center gap-2.5">
           <Image
             src="/brand/logo.png"
@@ -488,7 +488,7 @@ export function Sidebar({ user }: SidebarProps) {
         initial={false}
         animate={{ width: collapsed ? 70 : 248 }}
         transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="hidden md:flex sticky top-0 z-40 h-screen shrink-0 flex-col border-r border-sidebar-border bg-sidebar/95 backdrop-blur-xl"
+        className="app-shell-sidebar hidden md:flex sticky top-0 z-40 h-screen shrink-0 flex-col border-r border-sidebar-border bg-sidebar/95 backdrop-blur-xl"
       >
         <div
           className={cn(

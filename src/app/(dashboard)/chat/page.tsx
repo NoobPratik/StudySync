@@ -451,17 +451,22 @@ function ChatWorkspace() {
     };
   }, [searchParams, loadAiConfig]);
 
-  // Lock body scroll when fullscreen is active
+  // Lock body scroll & hide app shell sidebar when fullscreen is active
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (!isFullscreen) {
+      document.documentElement.removeAttribute("data-chat-fullscreen");
+      return;
+    }
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    document.documentElement.setAttribute("data-chat-fullscreen", "true");
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setIsFullscreen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = prev;
+      document.documentElement.removeAttribute("data-chat-fullscreen");
       window.removeEventListener("keydown", onKey);
     };
   }, [isFullscreen]);
@@ -1673,7 +1678,7 @@ function ChatWorkspace() {
     <div
       className={cn(
         isFullscreen
-          ? "fixed inset-0 z-50 bg-background flex flex-col"
+          ? "fixed inset-0 z-[70] bg-background flex flex-col"
           : "flex flex-col h-[calc(100dvh-5rem)] md:h-[calc(100dvh-4.5rem)] -mx-2 sm:mx-0",
       )}
     >

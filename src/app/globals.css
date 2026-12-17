@@ -604,6 +604,13 @@ h1, h2, h3, .font-display {
   animation: none !important;
 }
 
+/* ─── Fullscreen AI Tutor Shell Override ─────────────────────────────────── */
+
+[data-chat-fullscreen="true"] .app-shell-sidebar,
+[data-chat-fullscreen="true"] .app-shell-mobile-bar {
+  display: none !important;
+}
+
 /* ─── Toaster Overrides ──────────────────────────────────────────────────── */
 
 [data-sonner-toaster] [data-sonner-toast] {
