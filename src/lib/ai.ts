@@ -2523,6 +2523,124 @@ export interface CourseStudyContext {
   }>;
 }
 
+export async function buildGlobalWorkspaceSnapshot(userId: string): Promise<{
+  termId: string;
+  snapshotText: string;
+  notesInventory: Array<{
+    id: string;
+    title: string;
+    fileName: string;
+    subjectName: string | null;
+    totalPages: number | null;
+    charCount: number;
+  }>;
+}> {
+  const activeTerm = await ensureActiveTerm(userId);
+  const [subjects, deadlines, allNotes] = await Promise.all([
+    prisma.subject.findMany({
+      where: { userId, termId: activeTerm.id },
+      include: {
+        modules: {
+          orderBy: { order: "asc" },
+          include: { topics: { orderBy: { order: "asc" } } },
+        },
+      },
+      orderBy: { createdAt: "asc" },
+    }),
+    prisma.deadline.findMany({
+      where: { userId, termId: activeTerm.id, status: { not: "COMPLETED" } },
+      include: { subject: { select: { name: true, code: true } } },
+      orderBy: { dueAt: "asc" },
+      take: 10,
+    }),
+    prisma.note.findMany({
+      where: { userId, termId: activeTerm.id },
+      include: { subject: { select: { id: true, name: true, code: true } } },
+      orderBy: { uploadedAt: "desc" },
+      take: 25,
+    }),
+  ]);
+
+  const lines: string[] = [`Active Term: ${activeTerm.name}`];
+  let totalTopicsAll = 0;
+  let totalDoneAll = 0;
+
+  if (subjects.length === 0) {
+    lines.push("Subjects: None created yet.");
+  } else {
+    lines.push("\n=== SUBJECTS, MODULES & LIVE PROGRESS ===");
+    for (const s of subjects) {
+      let sTotal = 0;
+      let sDone = 0;
+      for (const m of s.modules) {
+        sTotal += m.topics.length;
+        sDone += m.topics.filter((t) => t.isCompleted).length;
+      }
+      totalTopicsAll += sTotal;
+      totalDoneAll += sDone;
+      const sPct = sTotal > 0 ? Math.round((sDone / sTotal) * 100) : 0;
+      lines.push(
+        `\nSubject: ${s.name}${s.code ? ` (${s.code})` : ""} — ${sDone}/${sTotal} topics done (${sPct}%)`,
+      );
+      if (s.modules.length === 0) {
+        lines.push("  (No modules added yet)");
+      } else {
+        for (const m of s.modules) {
+          const mDone = m.topics.filter((t) => t.isCompleted).length;
+          const mTotal = m.topics.length;
+          const remTopics = m.topics
+            .filter((t) => !t.isCompleted)
+            .map((t) => t.name);
+          const allTopicsPreview = m.topics
+            .slice(0, 10)
+            .map((t) => `${t.name}${t.isCompleted ? " [Done]" : ""}`)
+            .join(", ");
+          lines.push(
+            `  - ${m.name} (${mDone}/${mTotal} done)${
+              remTopics.length > 0
+                ? ` | Next remaining: ${remTopics.slice(0, 4).join(", ")}${remTopics.length > 4 ? ` (+${remTopics.length - 4} more)` : ""}`
+                : mTotal > 0
+                  ? " | Completed"
+                  : ""
+            }${mTotal > 0 && remTopics.length === 0 ? "" : mTotal > 0 ? ` | Topics: ${allTopicsPreview}${m.topics.length > 10 ? ", ..." : ""}` : ""}`,
+          );
+        }
+      }
+    }
+    const overallPct =
+      totalTopicsAll > 0 ? Math.round((totalDoneAll / totalTopicsAll) * 100) : 0;
+    lines.splice(
+      1,
+      0,
+      `Overall Progress: ${totalDoneAll}/${totalTopicsAll} topics completed (${overallPct}%) across ${subjects.length} subject(s)`,
+    );
+  }
+
+  if (deadlines.length > 0) {
+    lines.push("\n=== UPCOMING DEADLINES / EXAMS ===");
+    for (const d of deadlines) {
+      lines.push(
+        `- [${d.deadlineType} | ${d.priority}] ${d.title}${d.subject ? ` (${d.subject.code || d.subject.name})` : ""} — Due: ${d.dueAt.toISOString().slice(0, 16)} (${d.status})`,
+      );
+    }
+  }
+
+  const notesInventory = allNotes.map((n) => ({
+    id: n.id,
+    title: n.title,
+    fileName: n.fileName,
+    subjectName: n.subject?.name || null,
+    totalPages: countNotePageMarkers(n.extractedText),
+    charCount: (n.extractedText || "").length,
+  }));
+
+  return {
+    termId: activeTerm.id,
+    snapshotText: lines.join("\n"),
+    notesInventory,
+  };
+}
+
 export async function buildCourseStudyContext(options: {
   userId: string;
   query: string;
@@ -2532,6 +2650,7 @@ export async function buildCourseStudyContext(options: {
   maxMaterialChars?: number;
   strictQueryMatch?: boolean;
   skipPreloadExcerptsIfNotesExist?: boolean;
+  disableAutoScope?: boolean;
 }): Promise<CourseStudyContext> {
   const {
     userId,
@@ -2542,6 +2661,7 @@ export async function buildCourseStudyContext(options: {
     maxMaterialChars: explicitMaxMaterialChars,
     strictQueryMatch = false,
     skipPreloadExcerptsIfNotesExist = false,
+    disableAutoScope = false,
   } = options;
 
   const activeTerm = await ensureActiveTerm(userId);
@@ -2601,9 +2721,9 @@ export async function buildCourseStudyContext(options: {
     }
   }
 
-  // Auto-detect subject/module/topic from query if not explicitly pinned
+  // Auto-detect subject/module/topic from query if not explicitly pinned (unless disableAutoScope is set)
   const queryTokens = tokenizeQuery(query);
-  if (!activeSubject && subjects.length > 0 && queryTokens.length > 0) {
+  if (!disableAutoScope && !activeSubject && subjects.length > 0 && queryTokens.length > 0) {
     let bestSubScore = 0;
     for (const s of subjects) {
       let sc = 0;
@@ -2678,7 +2798,7 @@ export async function buildCourseStudyContext(options: {
   }
 
   // Fallback if only 1 subject exists
-  if (!activeSubject && subjects.length === 1) {
+  if (!disableAutoScope && !activeSubject && subjects.length === 1) {
     activeSubject = subjects[0];
   }
 

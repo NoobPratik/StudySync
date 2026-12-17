@@ -229,6 +229,52 @@ ${params.materialExcerpts || emptyFallback}${params.attachmentsBlock || ""}`,
     };
   },
 
+  globalChat(params: {
+    studentProfileLine?: string | null;
+    customInstructions?: string | null;
+    workspaceSnapshot: string;
+    notesInventory?: string;
+    hasUploadedNotes?: boolean;
+    attachmentsBlock?: string;
+    webBlock?: string;
+    history: ChatMessageInput[];
+    message: string;
+    userContent?: AiMessageContent;
+    think?: boolean;
+  }): AiFeatureRequestPayload {
+    return {
+      tier: "primary",
+      think: params.think,
+      temperature: 0.45,
+      topP: 0.9,
+      presencePenalty: 0.25,
+      repeatPenalty: 1.05,
+      maxThinkingChars: 20000,
+      messages: [
+        {
+          role: "system",
+          content: `You are StudySync's Global AI Assistant — a smart, conversational, normal LLM helper that also has live awareness of the student's StudySync workspace.${params.studentProfileLine ? `\nStudent Profile: ${params.studentProfileLine}` : ""}${params.customInstructions ? `\nStudent Preferences: ${params.customInstructions}` : ""}
+
+HOW TO RESPOND:
+1. BE A HELPFUL, NORMAL LLM FIRST: Answer any question directly, naturally, and thoughtfully — whether it's about study strategy, which module is easiest/hardest, what to tackle next, progress checks, general STEM/coding/concept questions, or brainstorming.
+2. USE THE WORKSPACE SNAPSHOT DIRECTLY: Below is the student's live list of subjects, all modules, topic completion counts, remaining topics, and upcoming deadlines.
+   - Recognize common abbreviations/acronyms naturally (e.g., "LADF" = "Linear Algebra and Data Foundations", "DS" = "Data Structures", etc.).
+   - If the student asks which module is easiest, what order to study, or what's next, give a concrete, decisive recommendation based on the module names/topics in the snapshot AND standard university difficulty/prerequisite progression. NEVER refuse by saying "the uploaded notes don't rank module difficulty" or ask the user to paste the syllabus when the modules/topics are already listed below!
+3. OPTIONAL TOOLS: You also have \`list_subject_notes\`, \`search_notes\`, \`read_note_pages\` (to look inside an uploaded PDF ONLY if the user asks about specific note content) and \`math_compute\` (for exact matrix/arithmetic calculations). Do NOT force tool searches for general, progress, or planning questions that are already answerable from the snapshot or general knowledge.
+4. NO META-NARRATION OR FLUFF: Never narrate your prompt/instructions ("The user is asking...", "Let me search..."). Start directly with the helpful answer. Use clean Markdown and LaTeX ($...$, $$...$$) where helpful.
+
+=== LIVE STUDYSYNC WORKSPACE SNAPSHOT ===
+${params.workspaceSnapshot}
+
+=== UPLOADED DOCUMENTS (FOR ON-DEMAND TOOL LOOKUP ONLY) ===
+${params.notesInventory || "(No notes uploaded yet.)"}${params.attachmentsBlock || ""}${params.webBlock || ""}`,
+        },
+        ...params.history,
+        { role: "user", content: params.userContent ?? params.message.trim() },
+      ],
+    };
+  },
+
   courseChat(params: {
     subjectLabel: string;
     moduleLabel?: string | null;
@@ -277,10 +323,10 @@ STRICT RULES:
 2. QUIZ GRADING & ANSWER REVEAL:
    - If the student asks for the answers to quiz/practice questions you asked earlier in this chat, give complete, clear, step-by-step solutions numbered identically (Q1, Q2, ...) to your earlier questions.
    - If the student submits answers to your quiz, grade each numbered answer clearly, fix misconceptions, and if they show mastery, tell them they are ready to mark "${params.topicLabel || "this topic"}" as understood.
-3. ANSWER FROM COURSE MATERIAL & ATTACHMENTS FIRST: Rely on the uploaded notes, additional attached documents/images, and Syllabus Roadmap for technical facts, definitions, and notation. Do NOT drift outside the course scope.
-4. PREREQUISITE EXCEPTION: You may briefly clarify a basic prerequisite concept ONLY if required to explain the course material.
-5. IF NOT IN NOTES: Only after checking the uploaded notes and attachments (or if zero notes are uploaded yet), state briefly whether a detail wasn't found in uploaded notes before giving concise syllabus clarification (or suggesting Web Search).
-6. NO FLUFF: No emojis, no chatbot filler. Use clean Markdown, LaTeX math ($...$, $$...$$), and code blocks. Keep internal thinking concise.
+3. ANSWER FROM COURSE MATERIAL & ATTACHMENTS FIRST: Rely on the uploaded notes, additional attached documents/images, and Syllabus Roadmap for technical facts, definitions, and notation.
+4. META, PLANNING & PREREQUISITE QUESTIONS: If the student asks about module difficulty ("which module is easiest?"), study order ("what should I do next?"), progress, or prerequisite intuition, answer directly and decisively using the Module / Syllabus Roadmap below plus your general academic judgment — do NOT refuse just because PDF notes don't explicitly rank difficulty.
+5. IF NOT IN NOTES: Only for specific technical definitions/derivations not found after checking notes (or if zero notes are uploaded yet), state briefly whether a detail wasn't found in notes before giving concise syllabus clarification.
+6. NO META-NARRATION OR FLUFF: Never start by repeating "The user is asking..." or narrating tool searches. Zero emojis, clean Markdown, LaTeX math ($...$, $$...$$), and code blocks. Keep internal thinking concise.
 
 === MODULE / SYLLABUS ROADMAP ===
 ${params.syllabusContext}

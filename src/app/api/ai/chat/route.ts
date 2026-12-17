@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import {
   buildCourseStudyContext,
+  buildGlobalWorkspaceSnapshot,
   callAiChat,
   callAiChatStream,
   compactChatHistory,
@@ -145,16 +146,21 @@ export async function POST(request: NextRequest) {
       ? [...thread.messages].reverse()
       : [];
 
-    // Enforce single-topic thread isolation: if user switched topics (or moved
-    // between general chat and a specific topic), start a fresh thread so the
-    // previous topic's conversation stays clean and re-learnable on its own.
+    // Enforce single-topic / mode thread isolation: if user switched topics or
+    // switched between Global Chat and a specific subject/topic, start a fresh thread.
     if (thread && chronologicalMessages.length > 0) {
       const switchedTopic =
         (reqTopicId !== undefined &&
           reqTopicId !== null &&
           reqTopicId !== thread.topicId) ||
         (reqTopicId === null && thread.topicId !== null);
-      if (switchedTopic) {
+      const switchedSubjectScope =
+        (reqSubjectId === null && thread.subjectId !== null) ||
+        (reqSubjectId !== undefined &&
+          reqSubjectId !== null &&
+          thread.subjectId === null &&
+          thread.mode === "GLOBAL");
+      if (switchedTopic || switchedSubjectScope) {
         thread = null;
       }
     }
@@ -200,15 +206,25 @@ export async function POST(request: NextRequest) {
           ].join(" ")
         : queryText || "explain topic";
 
-    const studyCtx = await buildCourseStudyContext({
-      userId: user.id,
-      query: retrievalQuery,
-      subjectId: effectiveSubjectId,
-      moduleId: effectiveModuleId,
-      topicId: effectiveTopicId,
-      maxMaterialChars: budgets.tutorMaterialChars,
-      skipPreloadExcerptsIfNotesExist: true,
-    });
+    const isGlobalMode =
+      action === "chat" &&
+      !effectiveSubjectId &&
+      !effectiveModuleId &&
+      !effectiveTopicId;
+
+    const [studyCtx, globalSnapshot] = await Promise.all([
+      buildCourseStudyContext({
+        userId: user.id,
+        query: retrievalQuery,
+        subjectId: effectiveSubjectId,
+        moduleId: effectiveModuleId,
+        topicId: effectiveTopicId,
+        maxMaterialChars: budgets.tutorMaterialChars,
+        skipPreloadExcerptsIfNotesExist: true,
+        disableAutoScope: isGlobalMode,
+      }),
+      isGlobalMode ? buildGlobalWorkspaceSnapshot(user.id) : Promise.resolve(null),
+    ]);
 
     if ((action === "explain" || action === "quiz" || action === "mock" || action === "regenerate") && !studyCtx.topic) {
       return NextResponse.json(
@@ -234,11 +250,15 @@ export async function POST(request: NextRequest) {
       },
     );
 
-    const hasUploadedNotes = studyCtx.notesInventory.length > 0;
-    const notesInventoryText = studyCtx.notesInventory
+    const effectiveNotesInventory =
+      isGlobalMode && globalSnapshot
+        ? globalSnapshot.notesInventory
+        : studyCtx.notesInventory;
+    const hasUploadedNotes = effectiveNotesInventory.length > 0;
+    const notesInventoryText = effectiveNotesInventory
       .map(
         (n) =>
-          `- noteId="${n.id}" | "${n.title}" (${n.fileName}${n.totalPages ? `, ${n.totalPages} pages` : ""}, ${n.charCount} chars)`,
+          `- noteId="${n.id}" | "${n.title}"${n.subjectName ? ` [${n.subjectName}]` : ""} (${n.fileName}${n.totalPages ? `, ${n.totalPages} pages` : ""}, ${n.charCount} chars)`,
       )
       .join("\n");
     const pageHintText =
@@ -495,6 +515,21 @@ export async function POST(request: NextRequest) {
         history: historyMessages,
         think,
       });
+    } else if (isGlobalMode && globalSnapshot) {
+      userDisplayMessage = effectiveUserPromptText;
+      aiRequest = AI_PROMPTS.globalChat({
+        studentProfileLine: studentProfile.summaryLine,
+        customInstructions: cfg.customInstructions,
+        workspaceSnapshot: globalSnapshot.snapshotText,
+        notesInventory: notesInventoryText,
+        hasUploadedNotes,
+        attachmentsBlock,
+        webBlock,
+        history: historyMessages,
+        message: effectiveUserPromptText,
+        userContent: userContentForAi,
+        think,
+      });
     } else {
       userDisplayMessage = effectiveUserPromptText;
       aiRequest = AI_PROMPTS.courseChat({
@@ -571,10 +606,14 @@ export async function POST(request: NextRequest) {
         data: {
           userId: user.id,
           termId: activeTerm.id,
-          subjectId: studyCtx.subject?.id || null,
-          moduleId: studyCtx.module?.id || null,
-          topicId: studyCtx.topic?.id || null,
-          mode: studyCtx.topic ? "TOPIC_STUDY" : "COURSE",
+          subjectId: isGlobalMode ? null : studyCtx.subject?.id || null,
+          moduleId: isGlobalMode ? null : studyCtx.module?.id || null,
+          topicId: isGlobalMode ? null : studyCtx.topic?.id || null,
+          mode: isGlobalMode
+            ? "GLOBAL"
+            : studyCtx.topic
+              ? "TOPIC_STUDY"
+              : "COURSE",
           title: threadTitle,
           attachmentsJson: serializedAttachmentsJson,
         },
@@ -584,10 +623,14 @@ export async function POST(request: NextRequest) {
       await prisma.chatThread.update({
         where: { id: thread.id },
         data: {
-          subjectId: studyCtx.subject?.id ?? thread.subjectId,
-          moduleId: studyCtx.module?.id ?? thread.moduleId,
-          topicId: studyCtx.topic?.id ?? thread.topicId,
-          mode: studyCtx.topic ? "TOPIC_STUDY" : thread.mode,
+          subjectId: isGlobalMode ? null : studyCtx.subject?.id ?? thread.subjectId,
+          moduleId: isGlobalMode ? null : studyCtx.module?.id ?? thread.moduleId,
+          topicId: isGlobalMode ? null : studyCtx.topic?.id ?? thread.topicId,
+          mode: isGlobalMode
+            ? "GLOBAL"
+            : studyCtx.topic
+              ? "TOPIC_STUDY"
+              : thread.mode,
           ...(serializedAttachmentsJson !== null
             ? { attachmentsJson: serializedAttachmentsJson }
             : {}),

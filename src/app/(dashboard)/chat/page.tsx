@@ -427,8 +427,8 @@ function ChatWorkspace() {
             if (first.topicId) setSelectedTopicId(first.topicId);
             if (first.moduleId) setSidebarTab("ROADMAP");
             else setSidebarTab("CHATS");
-          } else if (loadedSubjects.length === 1 && !isStudyLaunch) {
-            setSelectedSubjectId(loadedSubjects[0].id);
+          } else if (!isStudyLaunch) {
+            setSelectedSubjectId("AUTO");
           }
         }
       })
@@ -905,8 +905,13 @@ function ChatWorkspace() {
     }
   }, [loading, prefsLoaded, searchParams, threads, sendTutorRequest, router]);
 
-  function startNewChat() {
+  function startNewChat(forceGlobal = false) {
     setActiveThreadId(null);
+    if (forceGlobal) {
+      setSelectedSubjectId("AUTO");
+      setSelectedModuleId("NONE");
+      setSelectedTopicId("NONE");
+    }
     setPendingAttachments([]);
     setLastOpenedNotes([]);
     setLastWebSources([]);
@@ -1165,7 +1170,7 @@ function ChatWorkspace() {
           ? t.module.name
           : t.subject
             ? `${t.subject.name} (General)`
-            : "General Chats";
+            : "Global Chats";
         const subLabel =
           t.module && t.subject ? t.subject.code || t.subject.name : undefined;
         const existing = groups.get(key);
@@ -1184,7 +1189,7 @@ function ChatWorkspace() {
         const key = t.subjectId ? `sub:${t.subjectId}` : "general";
         const label = t.subject
           ? t.subject.name
-          : "General Chats";
+          : "Global Chats";
         const subLabel = t.subject?.code || undefined;
         const existing = groups.get(key);
         if (existing) {
@@ -1245,7 +1250,7 @@ function ChatWorkspace() {
           size="icon"
           variant="ghost"
           className="h-8 w-8 shrink-0"
-          onClick={startNewChat}
+          onClick={() => startNewChat(false)}
           title="New Study Session"
         >
           <Plus className="h-4 w-4" />
@@ -1532,7 +1537,7 @@ function ChatWorkspace() {
           <SelectValue placeholder="Subject" />
         </SelectTrigger>
         <SelectContent className="z-[80]">
-          <SelectItem value="AUTO">Auto Subject</SelectItem>
+          <SelectItem value="AUTO">Global Chat (All Subjects)</SelectItem>
           {subjects.map((s) => (
             <SelectItem key={s.id} value={s.id}>
               {s.code ? `${s.code} — ` : ""}
@@ -1732,7 +1737,7 @@ function ChatWorkspace() {
                 {selectedTopic?.name ||
                   selectedModule?.name ||
                   selectedSubject?.name ||
-                  "Select Course Scope"}
+                  "Global Chat"}
               </span>
               <ChevronDown
                 className={cn(
@@ -1760,10 +1765,21 @@ function ChatWorkspace() {
           )}
           <Button
             type="button"
+            variant={selectedSubjectId === "AUTO" && !activeThreadId ? "glow" : "ghost"}
+            size="sm"
+            className="h-7 px-2 text-xs gap-1"
+            onClick={() => startNewChat(true)}
+            title="Open a freeform Global Chat across all subjects"
+          >
+            <Globe className="h-3.5 w-3.5 text-accent" />
+            <span className="hidden sm:inline">Global</span>
+          </Button>
+          <Button
+            type="button"
             variant="ghost"
             size="sm"
             className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
-            onClick={startNewChat}
+            onClick={() => startNewChat(false)}
             title="Start new chat"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1871,15 +1887,24 @@ function ChatWorkspace() {
                   <h2 className="text-lg font-semibold">
                     {selectedTopic
                       ? selectedTopic.name
-                      : "Syllabus-Grounded Study Tutor"}
+                      : selectedSubject
+                        ? `${selectedSubject.name}${selectedModule ? ` · ${selectedModule.name}` : ""}`
+                        : "Global Study & AI Assistant"}
                   </h2>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Answers strictly from your uploaded PDFs, attached files &amp;
-                    syllabus. Pick a topic from{" "}
-                    <Link href="/progress" className="text-primary underline">
-                      Syllabus
-                    </Link>{" "}
-                    or start below.
+                    {selectedTopic || selectedSubject ? (
+                      <>
+                        Answers grounded in your uploaded PDFs, syllabus &amp; math verification. Pick a topic from{" "}
+                        <Link href="/progress" className="text-primary underline">
+                          Syllabus
+                        </Link>{" "}
+                        or ask anything below.
+                      </>
+                    ) : (
+                      <>
+                        Freeform AI chat with live awareness of all your subjects, modules, progress, and deadlines — no topic lock.
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -2000,10 +2025,16 @@ function ChatWorkspace() {
                 )}
 
                 <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {[
-                    "Summarize the key formulas and definitions from my uploaded notes for this module.",
-                    "What are the most important exam concepts covered in these notes?",
-                  ].map((prompt) => (
+                  {(selectedSubject
+                    ? [
+                        "Summarize the key formulas and definitions from my uploaded notes for this module.",
+                        "Which topics in this module are easiest to cover first, and what should I study next?",
+                      ]
+                    : [
+                        "What is my current progress across all subjects, and what topic should I study next?",
+                        "Compare the modules in my subjects — which ones are easiest to finish first?",
+                      ]
+                  ).map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
@@ -2362,7 +2393,7 @@ function ChatWorkspace() {
                     ? `Ask a doubt, attach a PDF, or reply to quiz on "${selectedTopic.name}"...`
                     : selectedSubject
                       ? `Ask about ${selectedSubject.name} or attach extra files...`
-                      : "Ask a course question or attach PDFs / images..."
+                      : "Ask anything across your subjects, progress, deadlines, or general concepts..."
                 }
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
