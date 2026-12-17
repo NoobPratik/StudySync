@@ -30,6 +30,7 @@ import {
   BookOpenCheck,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
+import { AnimatedNumber, SpotlightCard } from "@/components/ui/spatial-primitives";
 import { OnlineSuggestionBanner } from "@/components/online-suggestion-banner";
 import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
 import { exportElementAsPdf, type PdfStudentMeta } from "@/lib/export-pdf";
@@ -1001,59 +1002,67 @@ export default function ProgressPage() {
 
       {/* Compact Semester Pacing Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Overall Mastery
-            </p>
-            <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-              {summary.percentage}%
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Overall Mastery
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
+                <AnimatedNumber value={summary.percentage} suffix="%" />
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-muted-foreground">
+              {summary.completed}/{summary.total}
+            </span>
           </div>
-          <span className="text-xs font-mono tabular-nums text-muted-foreground">
-            {summary.completed}/{summary.total}
-          </span>
-        </div>
+        </SpotlightCard>
 
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Topics Left
-            </p>
-            <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-              {summary.remaining}
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Topics Left
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
+                <AnimatedNumber value={summary.remaining} />
+              </p>
+            </div>
+            <Layers className="h-4 w-4 text-secondary" />
           </div>
-          <Layers className="h-4 w-4 text-indigo-400" />
-        </div>
+        </SpotlightCard>
 
-        <button
-          type="button"
-          onClick={() => setTargetModalOpen(true)}
-          className="studio-shell px-4 py-3 flex items-center justify-between text-left hover:border-primary/40 transition-colors cursor-pointer"
-        >
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Exam Countdown
-            </p>
-            <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-              {summary.daysLeft !== null ? `${summary.daysLeft}d` : "Unset"}
-            </p>
-          </div>
-          <CalendarClock className="h-4 w-4 text-amber-400" />
-        </button>
+        <SpotlightCard tilt className="px-4 py-3">
+          <button
+            type="button"
+            onClick={() => setTargetModalOpen(true)}
+            className="w-full flex items-center justify-between text-left cursor-pointer"
+          >
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Exam Countdown
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
+                {summary.daysLeft !== null ? `${summary.daysLeft}d` : "Unset"}
+              </p>
+            </div>
+            <CalendarClock className="h-4 w-4 text-warning" />
+          </button>
+        </SpotlightCard>
 
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Target Pace
-            </p>
-            <p className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-              {summary.pacePerDay !== null ? `${summary.pacePerDay}/day` : "—"}
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Target Pace
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
+                {summary.pacePerDay !== null ? `${summary.pacePerDay}/day` : "—"}
+              </p>
+            </div>
+            <Sparkles className="h-4 w-4 text-success" />
           </div>
-          <Sparkles className="h-4 w-4 text-emerald-400" />
-        </div>
+        </SpotlightCard>
       </div>
 
       {/* Master-Detail Split Workspace */}
@@ -1925,7 +1934,7 @@ export default function ProgressPage() {
           </DialogHeader>
 
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-glass-border bg-black/25 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-glass-border bg-input/60 p-3">
               <div className="flex items-center gap-2">
                 <Button
                   type="button"

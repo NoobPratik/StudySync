@@ -49,6 +49,7 @@ import {
 import { cn, formatDate, formatFileSize } from "@/lib/utils";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { PageHeader } from "@/components/ui/page-header";
+import { SpotlightCard } from "@/components/ui/spatial-primitives";
 import { TopicExtractionModal } from "@/components/topic-extraction-modal";
 import {
   useBackgroundAi,
@@ -109,15 +110,15 @@ function sortAlphabetically(list: NoteItem[]): NoteItem[] {
 }
 
 const SUBJECT_COLORS = [
-  "#7C3AED",
-  "#6366F1",
-  "#EC4899",
-  "#10B981",
+  "#22D3EE",
+  "#818CF8",
+  "#34D399",
   "#F59E0B",
-  "#06B6D4",
-  "#8B5CF6",
-  "#14B8A6",
-  "#F43F5E",
+  "#FB7185",
+  "#38BDF8",
+  "#A78BFA",
+  "#2DD4BF",
+  "#F97316",
 ];
 
 export default function NotesPage() {
@@ -627,7 +628,7 @@ export default function NotesPage() {
               placeholder="Search titles or filenames..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-8 pl-8 text-xs bg-black/25 border-white/10"
+              className="h-8 pl-8 text-xs bg-input/70 border-glass-border"
             />
           </div>
 
@@ -656,14 +657,14 @@ export default function NotesPage() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex rounded-lg bg-black/30 border border-white/10 p-0.5">
+          <div className="inline-flex rounded-xl bg-muted/80 border border-glass-border p-0.5">
             <button
               type="button"
               onClick={() => setViewMode("LIST")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors",
+                "px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors",
                 viewMode === "LIST"
-                  ? "bg-primary text-white"
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -673,9 +674,9 @@ export default function NotesPage() {
               type="button"
               onClick={() => setViewMode("GRID")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors",
+                "px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors",
                 viewMode === "GRID"
-                  ? "bg-primary text-white"
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -1058,16 +1059,20 @@ export default function NotesPage() {
                   note.fileType.includes("text");
 
                 return (
-                  <div
+                  <SpotlightCard
                     key={note.id}
-                    draggable
-                    onDragStart={() => setDraggedNoteId(note.id)}
-                    onDragEnd={() => {
-                      setDraggedNoteId(null);
-                      setDropTargetCol(null);
-                    }}
-                    className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5 flex flex-col justify-between gap-3 hover:border-primary/40 transition-colors cursor-grab active:cursor-grabbing"
+                    tilt
+                    className="p-3.5 cursor-grab active:cursor-grabbing"
                   >
+                    <div
+                      draggable
+                      onDragStart={() => setDraggedNoteId(note.id)}
+                      onDragEnd={() => {
+                        setDraggedNoteId(null);
+                        setDropTargetCol(null);
+                      }}
+                      className="flex flex-col justify-between gap-3 h-full"
+                    >
                     <div className="flex items-start gap-2.5 min-w-0">
                       <div
                         className="h-8 w-8 rounded-lg flex items-center justify-center shrink-0 border border-white/10"
@@ -1143,7 +1148,7 @@ export default function NotesPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-rose-400"
+                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
                           onClick={() => handleDelete(note.id)}
                           title="Delete"
                         >
@@ -1151,7 +1156,8 @@ export default function NotesPage() {
                         </Button>
                       </div>
                     </div>
-                  </div>
+                    </div>
+                  </SpotlightCard>
                 );
               })}
             </div>

@@ -682,7 +682,7 @@ export default function LfgPage() {
                             {pendingMembers.map((req) => (
                               <div
                                 key={req.id}
-                                className="flex items-start justify-between gap-2.5 rounded-lg border border-glass-border bg-[#0c0c1e]/80 p-2.5 text-xs"
+                                className="flex items-start justify-between gap-2.5 rounded-lg border border-glass-border bg-card/85 p-2.5 text-xs"
                               >
                                 <div className="min-w-0">
                                   <p className="font-semibold text-foreground">
@@ -768,7 +768,7 @@ export default function LfgPage() {
 
       {/* Fast Create Post Dialog — minimal required + optional expandable criteria */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="w-[95vw] max-w-xl bg-[#0c0c1e]/98 border-glass-border/80 p-0 overflow-hidden max-h-[90vh] flex flex-col">
+        <DialogContent className="w-[95vw] max-w-xl bg-card/98 border-glass-border p-0 overflow-hidden max-h-[90vh] flex flex-col">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-glass-border/50 bg-gradient-to-r from-primary/10 via-transparent to-transparent">
             <div className="flex items-center gap-3">
               <div className="h-9 w-9 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center shrink-0">
@@ -1000,7 +1000,7 @@ export default function LfgPage() {
         open={Boolean(applyPost)}
         onOpenChange={(open) => !open && setApplyPost(null)}
       >
-        <DialogContent className="max-w-md bg-[#0c0c1e]/98 border-glass-border/80">
+        <DialogContent className="max-w-md bg-card/98 border-glass-border">
           <DialogHeader>
             <DialogTitle>Join {applyPost?.title}</DialogTitle>
             <DialogDescription>
@@ -1046,7 +1046,7 @@ export default function LfgPage() {
         open={Boolean(chatPost)}
         onOpenChange={(open) => !open && setChatPost(null)}
       >
-        <DialogContent className="max-w-lg bg-[#0c0c1e]/98 border-glass-border/80 p-0 overflow-hidden">
+        <DialogContent className="max-w-lg bg-card/98 border-glass-border p-0 overflow-hidden">
           <DialogHeader className="px-6 pt-5 pb-3.5 border-b border-glass-border/60 bg-muted/20">
             <DialogTitle className="flex items-center gap-2 text-base">
               <MessageSquare className="h-4 w-4 text-primary" />
@@ -1059,7 +1059,7 @@ export default function LfgPage() {
           </DialogHeader>
 
           <div className="p-5 space-y-4">
-            <div className="h-80 overflow-y-auto rounded-xl border border-glass-border bg-[#080816] p-3.5 space-y-2.5">
+            <div className="h-80 overflow-y-auto rounded-xl border border-glass-border bg-background/80 p-3.5 space-y-2.5">
               {chatMessages.length === 0 ? (
                 <p className="text-xs text-muted-foreground text-center py-16">
                   No messages yet — introduce yourself and plan kickoff!

@@ -43,8 +43,8 @@ export function StudioCheckbox({
       className={cn(
         "inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-50 disabled:cursor-not-allowed",
         checked
-          ? "bg-primary border-primary text-white shadow-[0_0_10px_rgba(124,58,237,0.45)]"
-          : "bg-[#14142c] border-glass-border hover:border-primary/50 text-transparent",
+          ? "bg-primary border-primary text-primary-foreground shadow-[0_0_12px_var(--ss-glow)]"
+          : "bg-input border-glass-border hover:border-primary/50 text-transparent",
         className,
       )}
     >
@@ -80,8 +80,8 @@ export function StudioSwitch({
       className={cn(
         "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-50 disabled:cursor-not-allowed",
         checked
-          ? "bg-primary border-primary/80 shadow-[0_0_16px_rgba(124,58,237,0.45)]"
-          : "bg-[#1a1a35] border-glass-border hover:border-primary/40",
+          ? "bg-primary border-primary/80 shadow-[0_0_16px_var(--ss-glow)]"
+          : "bg-muted border-glass-border hover:border-primary/40",
       )}
     >
       <span
@@ -360,7 +360,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       className={cn(
-        "inline-flex items-center rounded-xl border border-glass-border bg-[#0c0c1e]/90 p-1 gap-1",
+        "inline-flex items-center rounded-xl border border-glass-border bg-muted/80 p-1 gap-1",
         className,
       )}
     >
@@ -374,7 +374,7 @@ export function SegmentedControl<T extends string>({
             className={cn(
               "px-3 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 cursor-pointer whitespace-nowrap",
               active
-                ? "bg-primary/20 text-accent border border-primary/40 shadow-[0_0_12px_rgba(124,58,237,0.2)]"
+                ? "bg-primary/20 text-foreground border border-primary/45 shadow-[0_0_14px_-4px_var(--ss-glow)]"
                 : "text-muted-foreground hover:text-foreground border border-transparent",
             )}
           >

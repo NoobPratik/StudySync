@@ -53,6 +53,7 @@ import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn, formatDate, formatDuration } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/page-header";
+import { AnimatedNumber, SpotlightCard } from "@/components/ui/spatial-primitives";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 
 interface Subject {
@@ -845,53 +846,61 @@ export default function PracticePage() {
 
       {/* Retention Telemetry Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Total Cards
-            </p>
-            <p className="text-xl font-bold tabular-nums mt-0.5">
-              {retentionMetrics.totalCards}
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Total Cards
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums mt-0.5">
+                <AnimatedNumber value={retentionMetrics.totalCards} />
+              </p>
+            </div>
+            <Layers className="h-4 w-4 text-primary" />
           </div>
-          <Layers className="h-4 w-4 text-primary" />
-        </div>
+        </SpotlightCard>
 
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Cards Due
-            </p>
-            <p className="text-xl font-bold tabular-nums text-amber-300 mt-0.5">
-              {retentionMetrics.dueCards}
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Cards Due
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums text-warning mt-0.5">
+                <AnimatedNumber value={retentionMetrics.dueCards} />
+              </p>
+            </div>
+            <Flame className="h-4 w-4 text-warning" />
           </div>
-          <Flame className="h-4 w-4 text-amber-400" />
-        </div>
+        </SpotlightCard>
 
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Mock Papers
-            </p>
-            <p className="text-xl font-bold tabular-nums mt-0.5">
-              {mockExams.length}
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Mock Papers
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums mt-0.5">
+                <AnimatedNumber value={mockExams.length} />
+              </p>
+            </div>
+            <FileCheck2 className="h-4 w-4 text-success" />
           </div>
-          <FileCheck2 className="h-4 w-4 text-emerald-400" />
-        </div>
+        </SpotlightCard>
 
-        <div className="studio-shell px-4 py-3 flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Avg Mock Score
-            </p>
-            <p className="text-xl font-bold tabular-nums mt-0.5">
-              {retentionMetrics.avgPct !== null ? `${retentionMetrics.avgPct}%` : "—"}
-            </p>
+        <SpotlightCard tilt className="px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                Avg Mock Score
+              </p>
+              <p className="font-display text-xl font-bold tabular-nums mt-0.5">
+                {retentionMetrics.avgPct !== null ? `${retentionMetrics.avgPct}%` : "—"}
+              </p>
+            </div>
+            <Trophy className="h-4 w-4 text-secondary" />
           </div>
-          <Trophy className="h-4 w-4 text-fuchsia-400" />
-        </div>
+        </SpotlightCard>
       </div>
 
       {/* ─── FLASHCARDS STUDIO ─────────────────────────────────────────────── */}
@@ -1805,58 +1814,69 @@ export default function PracticePage() {
                 </Button>
               </div>
 
-              <div className="perspective-1200 h-[290px] sm:h-[310px] w-full">
+              <div className="relative">
+                {/* 3D Depth Stack Layers */}
                 <div
-                  onClick={() => setFlipped((f) => !f)}
-                  className={cn(
-                    "relative h-full w-full preserve-3d cursor-pointer",
-                    flipped && "rotate-y-180",
-                  )}
-                >
-                  <div className="absolute inset-0 backface-hidden rounded-2xl border border-primary/40 bg-gradient-to-br from-[#161634] to-[#0f0f24] p-5 sm:p-6 flex flex-col justify-between shadow-xl">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground gap-2 shrink-0">
-                      <Badge variant="outline" className="border-primary/40 text-primary">
-                        Question Prompt
-                      </Badge>
-                      {studyDeck.cards[studyIdx].topicTag && (
-                        <span className="text-accent truncate max-w-[60%]">
-                          {studyDeck.cards[studyIdx].topicTag}
-                        </span>
-                      )}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-4 -bottom-2.5 h-8 rounded-2xl border border-glass-border bg-card/55"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-8 -bottom-4 h-6 rounded-2xl border border-glass-border/70 bg-card/35"
+                />
+                <div className="perspective-1200 h-[290px] sm:h-[310px] w-full relative z-10">
+                  <div
+                    onClick={() => setFlipped((f) => !f)}
+                    className={cn(
+                      "relative h-full w-full preserve-3d cursor-pointer",
+                      flipped && "rotate-y-180",
+                    )}
+                  >
+                    <div className="absolute inset-0 backface-hidden rounded-2xl border border-primary/45 bg-card/95 p-5 sm:p-6 flex flex-col justify-between shadow-[0_20px_50px_-16px_rgba(0,0,0,0.6),inset_0_1px_0_var(--ss-specular)]">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground gap-2 shrink-0">
+                        <Badge variant="outline" className="border-primary/40 text-primary">
+                          Question Prompt
+                        </Badge>
+                        {studyDeck.cards[studyIdx].topicTag && (
+                          <span className="text-accent truncate max-w-[60%]">
+                            {studyDeck.cards[studyIdx].topicTag}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto my-3 pr-1 flex items-center">
+                        <div className="w-full text-base">
+                          <MarkdownRenderer
+                            content={studyDeck.cards[studyIdx].front}
+                          />
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 justify-end shrink-0">
+                        <RotateCw className="h-3 w-3" /> Click card or press Space to reveal answer
+                      </p>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto my-3 pr-1 flex items-center">
-                      <div className="w-full text-base">
+                    <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-2xl border border-success/50 bg-card/98 p-5 sm:p-6 flex flex-col justify-between shadow-[0_20px_50px_-16px_rgba(0,0,0,0.6),inset_0_1px_0_var(--ss-specular)]">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground gap-2 shrink-0">
+                        <Badge variant="success">Answer &amp; Key Formula</Badge>
+                        {studyDeck.cards[studyIdx].topicTag && (
+                          <span className="text-success truncate max-w-[60%]">
+                            {studyDeck.cards[studyIdx].topicTag}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto my-3 pr-1">
                         <MarkdownRenderer
-                          content={studyDeck.cards[studyIdx].front}
+                          content={studyDeck.cards[studyIdx].back}
                         />
                       </div>
+
+                      <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 justify-end shrink-0">
+                        <RotateCw className="h-3 w-3" /> Rate recall below (or press 1–4)
+                      </p>
                     </div>
-
-                    <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 justify-end shrink-0">
-                      <RotateCw className="h-3 w-3" /> Click card or press Space to reveal answer
-                    </p>
-                  </div>
-
-                  <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-[#102124] to-[#0e1528] p-5 sm:p-6 flex flex-col justify-between shadow-xl">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground gap-2 shrink-0">
-                      <Badge variant="success">Answer &amp; Key Formula</Badge>
-                      {studyDeck.cards[studyIdx].topicTag && (
-                        <span className="text-emerald-300/80 truncate max-w-[60%]">
-                          {studyDeck.cards[studyIdx].topicTag}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex-1 overflow-y-auto my-3 pr-1">
-                      <MarkdownRenderer
-                        content={studyDeck.cards[studyIdx].back}
-                      />
-                    </div>
-
-                    <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 justify-end shrink-0">
-                      <RotateCw className="h-3 w-3" /> Rate recall below (or press 1–4)
-                    </p>
                   </div>
                 </div>
               </div>

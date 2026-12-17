@@ -23,6 +23,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn, formatDateTime, formatDuration } from "@/lib/utils";
+import { FocusOrb3D } from "@/components/pomodoro/focus-orb-3d";
+import { SpotlightCard } from "@/components/ui/spatial-primitives";
 
 type Mode = "FOCUS" | "SHORT_BREAK" | "LONG_BREAK";
 
@@ -251,7 +253,7 @@ export function PomodoroWidget() {
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
       <div className="studio-shell lg:col-span-2 p-6 sm:p-8 flex flex-col items-center justify-center space-y-6 relative overflow-hidden">
         <div className="w-full flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1 bg-black/30 border border-white/10 p-1 rounded-xl">
+          <div className="flex items-center gap-1 bg-muted/80 border border-glass-border p-1 rounded-xl">
             {(
               [
                 { id: "FOCUS", label: "Focus", icon: Flame },
@@ -265,7 +267,7 @@ export function PomodoroWidget() {
                 className={cn(
                   "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer",
                   mode === m.id
-                    ? "bg-primary text-white shadow-lg shadow-primary/30"
+                    ? "bg-primary text-primary-foreground shadow-[0_0_16px_-4px_var(--ss-glow)]"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -278,7 +280,6 @@ export function PomodoroWidget() {
           <Button
             variant="outline"
             size="sm"
-            className="border-white/10"
             onClick={() => setSoundEnabled(!soundEnabled)}
           >
             {soundEnabled ? (
@@ -294,7 +295,8 @@ export function PomodoroWidget() {
         </div>
 
         <div className="relative flex items-center justify-center">
-          <svg className="w-64 h-64 -rotate-90" viewBox="0 0 260 260">
+          <FocusOrb3D mode={mode} running={running} />
+          <svg className="relative z-10 w-64 h-64 -rotate-90" viewBox="0 0 260 260">
             <defs>
               <linearGradient
                 id="pomoGradient"
@@ -303,16 +305,16 @@ export function PomodoroWidget() {
                 x2="100%"
                 y2="100%"
               >
-                <stop offset="0%" stopColor="#7C3AED" />
-                <stop offset="50%" stopColor="#A78BFA" />
-                <stop offset="100%" stopColor="#6366F1" />
+                <stop offset="0%" stopColor="var(--ss-primary)" />
+                <stop offset="50%" stopColor="var(--ss-accent)" />
+                <stop offset="100%" stopColor="var(--ss-secondary)" />
               </linearGradient>
             </defs>
             <circle
               cx="130"
               cy="130"
               r={radius}
-              stroke="rgba(255, 255, 255, 0.08)"
+              stroke="var(--ss-border)"
               strokeWidth="10"
               fill="none"
             />
@@ -329,16 +331,16 @@ export function PomodoroWidget() {
               className="transition-all duration-500 ease-out"
               style={{
                 filter: running
-                  ? "drop-shadow(0 0 12px rgba(124, 58, 237, 0.7))"
+                  ? "drop-shadow(0 0 12px var(--ss-glow))"
                   : "none",
               }}
             />
           </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <span className="text-[11px] uppercase tracking-[0.16em] text-accent font-medium mb-1">
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center">
+            <span className="text-[11px] uppercase tracking-[0.16em] text-primary font-semibold mb-1">
               {mode.replace("_", " ")}
             </span>
-            <span className="text-5xl font-bold font-mono tabular-nums tracking-tight text-foreground">
+            <span className="font-display text-5xl font-bold tabular-nums tracking-tight text-foreground">
               {formatDuration(secondsLeft)}
             </span>
             <span className="text-xs text-muted-foreground mt-2">
@@ -352,7 +354,7 @@ export function PomodoroWidget() {
             value={selectedSubjectId}
             onValueChange={setSelectedSubjectId}
           >
-            <SelectTrigger className="bg-black/25 border-white/10">
+            <SelectTrigger>
               <SelectValue placeholder="Tag a subject (optional)" />
             </SelectTrigger>
             <SelectContent>
@@ -406,30 +408,30 @@ export function PomodoroWidget() {
 
       <div className="space-y-5">
         <div className="grid grid-cols-2 gap-3">
-          <div className="studio-shell p-4">
+          <SpotlightCard tilt className="p-4">
             <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               Today
             </p>
-            <p className="text-2xl font-bold tabular-nums mt-1">
+            <p className="font-display text-2xl font-bold tabular-nums mt-1">
               {stats.todayMinutes}{" "}
               <span className="text-xs font-normal text-muted-foreground">m</span>
             </p>
-            <p className="text-xs text-accent mt-1 tabular-nums">
+            <p className="text-xs text-primary mt-1 tabular-nums">
               {stats.todayCount} sessions
             </p>
-          </div>
-          <div className="studio-shell p-4">
+          </SpotlightCard>
+          <SpotlightCard tilt className="p-4">
             <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               7 Days
             </p>
-            <p className="text-2xl font-bold tabular-nums mt-1">
+            <p className="font-display text-2xl font-bold tabular-nums mt-1">
               {stats.weekMinutes}{" "}
               <span className="text-xs font-normal text-muted-foreground">m</span>
             </p>
             <p className="text-xs text-muted-foreground mt-1 tabular-nums">
               {stats.totalCount} total ever
             </p>
-          </div>
+          </SpotlightCard>
         </div>
 
         <div className="studio-shell overflow-hidden">

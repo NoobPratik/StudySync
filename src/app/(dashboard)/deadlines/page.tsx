@@ -1048,11 +1048,11 @@ export default function DeadlinesPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter by title or subject..."
-              className="h-8 pl-8 text-xs bg-black/25 border-white/10"
+              className="h-8 pl-8 text-xs bg-input/70 border-glass-border"
             />
           </div>
           <Select value={typeFilter} onValueChange={setTypeFilter}>
-            <SelectTrigger className="h-8 w-[148px] text-xs bg-black/25 border-white/10">
+            <SelectTrigger className="h-8 w-[148px] text-xs bg-input/70 border-glass-border">
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
             <SelectContent>
@@ -1672,11 +1672,11 @@ export default function DeadlinesPage() {
 
       {/* Create / Edit Deadline Modal */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto p-0 gap-0 border-glass-border bg-[#0d0d1f]/98">
-          <div className="px-6 pt-5 pb-4 border-b border-white/[0.07] bg-gradient-to-r from-primary/[0.09] via-indigo-500/[0.04] to-transparent">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto p-0 gap-0 border-glass-border bg-card/98">
+          <div className="px-6 pt-5 pb-4 border-b border-border bg-gradient-to-r from-primary/[0.09] via-secondary/[0.04] to-transparent">
             <DialogHeader className="space-y-1">
               <div className="flex items-center gap-3">
-                <div className="h-9 w-9 rounded-xl bg-primary/15 border border-primary/35 flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(124,58,237,0.2)]">
+                <div className="h-9 w-9 rounded-xl bg-primary/15 border border-primary/35 flex items-center justify-center shrink-0 shadow-[0_0_20px_var(--ss-glow)]">
                   <Target className="h-4.5 w-4.5 text-primary" />
                 </div>
                 <div>
@@ -1702,7 +1702,7 @@ export default function DeadlinesPage() {
                 placeholder="e.g., DBMS Assignment 2 — Normalization & ER Model"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="h-10 bg-black/30 border-white/10 focus:border-primary/60"
+                className="h-10 bg-input/70 border-glass-border focus:border-primary/60"
                 required
               />
             </div>
@@ -1725,8 +1725,8 @@ export default function DeadlinesPage() {
                       className={cn(
                         "px-3 py-1.5 rounded-lg text-xs font-medium border transition-all cursor-pointer",
                         active
-                          ? "bg-primary/20 border-primary/50 text-accent shadow-[0_0_12px_rgba(124,58,237,0.2)]"
-                          : "border-white/10 bg-white/[0.02] text-muted-foreground hover:text-foreground hover:border-white/20",
+                          ? "bg-primary/20 border-primary/50 text-foreground shadow-[0_0_12px_var(--ss-glow)]"
+                          : "border-glass-border bg-card/50 text-muted-foreground hover:text-foreground hover:border-primary/30",
                       )}
                     >
                       {t.label}
@@ -1737,7 +1737,7 @@ export default function DeadlinesPage() {
             </div>
 
             {/* Subject & Due Date */}
-            <div className="rounded-xl border border-white/[0.08] bg-black/25 p-4 space-y-4">
+            <div className="rounded-xl border border-glass-border bg-muted/35 p-4 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium text-foreground/90">

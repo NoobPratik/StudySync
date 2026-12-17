@@ -635,7 +635,7 @@ export default function PeerStudyRoomPage() {
             </div>
           ) : (
             <div className="studio-shell p-5 space-y-4">
-              <div className="h-[440px] overflow-y-auto rounded-xl border border-glass-border bg-[#080816] p-4 space-y-3">
+              <div className="h-[440px] overflow-y-auto rounded-xl border border-glass-border bg-background/80 p-4 space-y-3">
                 {messages.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center text-muted-foreground space-y-2">
                     <MessageSquare className="h-7 w-7 text-primary opacity-75" />
@@ -725,7 +725,7 @@ export default function PeerStudyRoomPage() {
             {notesMode === "preview" ? (
               <div
                 ref={pdfNotesRef}
-                className="min-h-[340px] max-h-[420px] overflow-y-auto rounded-xl border border-glass-border bg-[#080816] p-4 text-xs"
+                className="min-h-[340px] max-h-[420px] overflow-y-auto rounded-xl border border-glass-border bg-background/80 p-4 text-xs"
               >
                 <MarkdownRenderer content={notesText || "*No shared notes yet.*"} />
               </div>
@@ -738,7 +738,7 @@ export default function PeerStudyRoomPage() {
                   setNotesText(e.target.value);
                 }}
                 placeholder="Write formulas ($E = E^0 - ...$), derivations, code blocks, and takeaways..."
-                className="font-mono text-xs bg-[#080816]"
+                className="font-mono text-xs bg-input/70"
               />
             )}
 

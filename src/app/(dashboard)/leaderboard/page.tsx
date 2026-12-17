@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { SegmentedControl } from "@/components/ui/studio-controls";
 import { OnlineOptInGate } from "@/components/online-opt-in-gate";
+import { AnimatedNumber, SpotlightCard } from "@/components/ui/spatial-primitives";
 import { cn } from "@/lib/utils";
 
 interface LeaderboardEntry {
@@ -199,15 +200,16 @@ export default function LeaderboardPage() {
                 const isFirst = entry.rank === 1;
                 const isSecond = entry.rank === 2;
                 return (
-                  <div
+                  <SpotlightCard
                     key={entry.userId}
+                    tilt
                     className={cn(
-                      "studio-shell p-5 space-y-4 relative",
+                      "p-5 space-y-4 relative",
                       isFirst
-                        ? "border-amber-400/50 bg-gradient-to-b from-amber-500/[0.1] to-[#0c0c1e]"
+                        ? "border-amber-400/55 bg-gradient-to-b from-amber-500/[0.12] to-transparent"
                         : isSecond
-                          ? "border-slate-300/35 bg-gradient-to-b from-slate-300/[0.06] to-[#0c0c1e]"
-                          : "border-orange-400/35 bg-gradient-to-b from-orange-500/[0.06] to-[#0c0c1e]",
+                          ? "border-slate-300/40 bg-gradient-to-b from-slate-300/[0.08] to-transparent"
+                          : "border-orange-400/40 bg-gradient-to-b from-orange-500/[0.08] to-transparent",
                     )}
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -282,10 +284,10 @@ export default function LeaderboardPage() {
                         {entry.focusMinutes}m focus
                       </span>
                       <span className="font-bold text-foreground tabular-nums">
-                        {entry.score} pts
+                        <AnimatedNumber value={entry.score} suffix=" pts" />
                       </span>
                     </div>
-                  </div>
+                  </SpotlightCard>
                 );
               })}
             </div>

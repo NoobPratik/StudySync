@@ -31,6 +31,11 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { OnlineSuggestionBanner } from "@/components/online-suggestion-banner";
+import {
+  AnimatedNumber,
+  SpotlightCard,
+} from "@/components/ui/spatial-primitives";
+import { SemesterConstellation3D } from "@/components/dashboard/semester-constellation-3d";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import {
   cn,
@@ -165,7 +170,7 @@ function RadialProgress({
   value,
   size = 54,
   strokeWidth = 5,
-  color = "#7C3AED",
+  color = "var(--ss-primary)",
 }: {
   value: number;
   size?: number;
@@ -188,7 +193,7 @@ function RadialProgress({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="rgba(255, 255, 255, 0.08)"
+          stroke="var(--ss-border)"
           strokeWidth={strokeWidth}
         />
         <circle
@@ -433,96 +438,110 @@ export default function DashboardPage() {
 
       {/* 4 Uniform Tactile KPI Bento Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Link
-          href="/progress"
-          className="studio-shell p-4 flex items-center justify-between gap-3 hover:border-primary/40 transition-colors group"
-        >
-          <div className="min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Syllabus Velocity
-            </p>
-            <p className="text-lg font-bold tabular-nums text-foreground mt-1">
-              {stats?.completedTopics ?? 0}
-              <span className="text-xs font-normal text-muted-foreground">
-                /{stats?.totalTopics ?? 0}
-              </span>
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-              {stats?.subjectsCount ?? 0} active subjects
-            </p>
-          </div>
-          <RadialProgress value={stats?.overallProgress ?? 0} />
+        <Link href="/progress" className="block">
+          <SpotlightCard tilt className="p-4 h-full flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-3 w-full">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Syllabus Velocity
+                </p>
+                <p className="font-display text-xl font-bold tabular-nums text-foreground mt-1">
+                  <AnimatedNumber value={stats?.completedTopics ?? 0} />
+                  <span className="text-xs font-normal text-muted-foreground">
+                    /{stats?.totalTopics ?? 0}
+                  </span>
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                  {stats?.subjectsCount ?? 0} active subjects
+                </p>
+              </div>
+              <RadialProgress value={stats?.overallProgress ?? 0} />
+            </div>
+          </SpotlightCard>
         </Link>
 
-        <Link
-          href="/deadlines"
-          className="studio-shell p-4 flex flex-col justify-between hover:border-fuchsia-500/40 transition-colors"
-        >
-          <div className="flex items-center justify-between">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Deadline Queue
-            </p>
-            <Target className="h-4 w-4 text-fuchsia-400" />
-          </div>
-          <div>
-            <p className="text-2xl font-bold tabular-nums text-foreground mt-1">
-              {stats?.pendingDeadlines ?? 0}
-            </p>
-            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-              {data?.upcomingDeadlines?.[0]
-                ? `Next: ${formatRelativeTime(data.upcomingDeadlines[0].dueAt)}`
-                : "All clear right now"}
-            </p>
-          </div>
+        <Link href="/deadlines" className="block">
+          <SpotlightCard tilt className="p-4 h-full">
+            <div className="flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Deadline Queue
+                </p>
+                <Target className="h-4 w-4 text-destructive" />
+              </div>
+              <div>
+                <p className="font-display text-2xl font-bold tabular-nums text-foreground mt-1">
+                  <AnimatedNumber value={stats?.pendingDeadlines ?? 0} />
+                </p>
+                <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                  {data?.upcomingDeadlines?.[0]
+                    ? `Next: ${formatRelativeTime(data.upcomingDeadlines[0].dueAt)}`
+                    : "All clear right now"}
+                </p>
+              </div>
+            </div>
+          </SpotlightCard>
         </Link>
 
-        <Link
-          href="/pomodoro"
-          className="studio-shell p-4 flex flex-col justify-between hover:border-emerald-500/40 transition-colors"
-        >
-          <div className="flex items-center justify-between">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Deep Work Today
-            </p>
-            <Flame className="h-4 w-4 text-emerald-400" />
-          </div>
-          <div>
-            <p className="text-2xl font-bold tabular-nums text-foreground mt-1">
-              {stats?.todayFocusMinutes ?? 0}
-              <span className="text-xs font-normal text-muted-foreground ml-1">min</span>
-            </p>
-            <p className="text-[11px] text-muted-foreground truncate mt-0.5 tabular-nums">
-              {stats?.weeklyFocusMinutes ?? 0}m · {stats?.weeklySessionsCount ?? 0} sessions this wk
-            </p>
-          </div>
+        <Link href="/pomodoro" className="block">
+          <SpotlightCard tilt className="p-4 h-full">
+            <div className="flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Deep Work Today
+                </p>
+                <Flame className="h-4 w-4 text-success" />
+              </div>
+              <div>
+                <p className="font-display text-2xl font-bold tabular-nums text-foreground mt-1">
+                  <AnimatedNumber value={stats?.todayFocusMinutes ?? 0} />
+                  <span className="text-xs font-normal text-muted-foreground ml-1">min</span>
+                </p>
+                <p className="text-[11px] text-muted-foreground truncate mt-0.5 tabular-nums">
+                  {stats?.weeklyFocusMinutes ?? 0}m · {stats?.weeklySessionsCount ?? 0} sessions this wk
+                </p>
+              </div>
+            </div>
+          </SpotlightCard>
         </Link>
 
-        <Link
-          href={aiEnabled ? "/practice" : "/notes"}
-          className="studio-shell p-4 flex flex-col justify-between hover:border-amber-500/40 transition-colors"
-        >
-          <div className="flex items-center justify-between">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              {aiEnabled ? "Retention Due" : "Course Vault"}
-            </p>
-            {aiEnabled ? (
-              <Brain className="h-4 w-4 text-amber-400" />
-            ) : (
-              <FileText className="h-4 w-4 text-violet-400" />
-            )}
-          </div>
-          <div>
-            <p className="text-2xl font-bold tabular-nums text-foreground mt-1">
-              {aiEnabled ? stats?.dueFlashcardsCount ?? 0 : stats?.notesCount ?? 0}
-            </p>
-            <p className="text-[11px] text-muted-foreground truncate mt-0.5 tabular-nums">
-              {aiEnabled
-                ? `${data?.flashcardDecks?.length ?? 0} decks · ${stats?.mockExamsCount ?? 0} mock exams`
-                : `${stats?.pendingTodosCount ?? 0} quick tasks waiting`}
-            </p>
-          </div>
+        <Link href={aiEnabled ? "/practice" : "/notes"} className="block">
+          <SpotlightCard tilt className="p-4 h-full">
+            <div className="flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  {aiEnabled ? "Retention Due" : "Course Vault"}
+                </p>
+                {aiEnabled ? (
+                  <Brain className="h-4 w-4 text-warning" />
+                ) : (
+                  <FileText className="h-4 w-4 text-primary" />
+                )}
+              </div>
+              <div>
+                <p className="font-display text-2xl font-bold tabular-nums text-foreground mt-1">
+                  <AnimatedNumber
+                    value={aiEnabled ? stats?.dueFlashcardsCount ?? 0 : stats?.notesCount ?? 0}
+                  />
+                </p>
+                <p className="text-[11px] text-muted-foreground truncate mt-0.5 tabular-nums">
+                  {aiEnabled
+                    ? `${data?.flashcardDecks?.length ?? 0} decks · ${stats?.mockExamsCount ?? 0} mock exams`
+                    : `${stats?.pendingTodosCount ?? 0} quick tasks waiting`}
+                </p>
+              </div>
+            </div>
+          </SpotlightCard>
         </Link>
       </div>
+
+      {/* 3D Semester Subject Constellation */}
+      {data?.subjectProgress && data.subjectProgress.length > 0 && (
+        <SemesterConstellation3D
+          subjects={data.subjectProgress}
+          overallProgress={stats?.overallProgress ?? 0}
+        />
+      )}
 
       {/* Next Study Action Spotlight (only when there is an active topic target) */}
       {nextTopic && (
@@ -695,12 +714,12 @@ export default function DashboardPage() {
                 </Button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:gap-px bg-white/[0.06]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:gap-px bg-border/60">
                 {data?.subjectProgress.map((sub) => (
                   <Link
                     key={sub.id}
                     href={`/progress?subject=${encodeURIComponent(sub.id)}`}
-                    className="group bg-[#0F1022]/90 hover:bg-[#141631] px-5 py-3.5 transition-colors flex flex-col gap-2"
+                    className="group bg-card/90 hover:bg-glass-hover px-5 py-3.5 transition-colors flex flex-col gap-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -718,12 +737,12 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="flex items-center gap-2.5">
-                      <div className="h-1 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div className="h-1.5 flex-1 rounded-full bg-muted overflow-hidden">
                         <div
                           className="h-full rounded-full transition-all duration-500"
                           style={{
                             width: `${sub.percentage}%`,
-                            backgroundColor: sub.color || "#7C3AED",
+                            backgroundColor: sub.color || "var(--ss-primary)",
                           }}
                         />
                       </div>

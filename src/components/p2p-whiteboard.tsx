@@ -49,7 +49,7 @@ export function P2PWhiteboard({
     ctx.fillRect(0, 0, w, h);
 
     // Subtle engineering grid
-    ctx.strokeStyle = "rgba(124, 58, 237, 0.08)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.1)";
     ctx.lineWidth = 1;
     for (let x = 40; x < w; x += 40) {
       ctx.beginPath();
@@ -147,7 +147,7 @@ export function P2PWhiteboard({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between flex-wrap gap-2.5 rounded-xl border border-glass-border bg-[#0c0c1e]/90 p-2.5">
+      <div className="flex items-center justify-between flex-wrap gap-2.5 rounded-xl border border-glass-border bg-card/90 p-2.5">
         <div className="flex items-center gap-1 flex-wrap">
           {(
             [
@@ -244,7 +244,7 @@ export function P2PWhiteboard({
         </div>
       </div>
 
-      <div className="rounded-xl overflow-hidden border border-glass-border bg-[#080816] aspect-[16/9] w-full relative shadow-inner">
+      <div className="rounded-xl overflow-hidden border border-glass-border bg-[#080b12] aspect-[16/9] w-full relative shadow-inner">
         <canvas
           ref={canvasRef}
           width={1000}

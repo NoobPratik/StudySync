@@ -22,7 +22,7 @@ export function OnlineOptInGate({
     <div className="studio-shell gradient-border max-w-3xl">
       <div className="p-6 sm:p-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-          <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/35 flex items-center justify-center text-primary shrink-0 shadow-[0_0_24px_rgba(124,58,237,0.2)]">
+          <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/35 flex items-center justify-center text-primary shrink-0 shadow-[0_0_24px_var(--ss-glow)]">
             <Lock className="h-5 w-5" />
           </div>
           <div className="space-y-1 min-w-0">

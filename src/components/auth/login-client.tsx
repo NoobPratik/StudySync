@@ -5,7 +5,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion } from "framer-motion";
-import { Mail, Lock, Loader2, ArrowRight } from "lucide-react";
+import { Mail, Lock, Loader2, ArrowRight, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { signIn } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
@@ -75,22 +75,30 @@ function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
     <motion.div
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4 }}
-      className="glass-card gradient-border p-8 space-y-6"
+      transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+      className="spatial-card gradient-border p-7 sm:p-8 space-y-6"
     >
-      <div className="text-center space-y-2">
-        <Link href="/" className="inline-flex items-center gap-2 mb-2">
-          <Image
-            src="/brand/logo.png"
-            alt="StudySync"
-            width={44}
-            height={44}
-            className="h-11 w-11 rounded-xl object-contain drop-shadow-[0_0_16px_rgba(124,58,237,0.45)]"
-          />
-        </Link>
-        <h1 className="text-2xl font-bold text-foreground">Welcome back</h1>
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <Link href="/" className="inline-flex items-center gap-2">
+            <Image
+              src="/brand/logo.png"
+              alt="StudySync"
+              width={36}
+              height={36}
+              className="h-9 w-9 rounded-xl object-contain"
+            />
+          </Link>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary">
+            <Sparkles className="h-3 w-3" />
+            Workspace Sign In
+          </span>
+        </div>
+        <h1 className="font-display text-2xl font-bold text-foreground pt-1">
+          Welcome back
+        </h1>
         <p className="text-sm text-muted-foreground">
-          Sign in to your StudySync workspace
+          Enter your credentials to resume your semester workspace.
         </p>
       </div>
 
@@ -154,7 +162,7 @@ function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
           <span className="w-full border-t border-border" />
         </div>
         <div className="relative flex justify-center text-xs uppercase">
-          <span className="bg-card px-2 text-muted-foreground">
+          <span className="bg-card px-2.5 text-muted-foreground">
             Or continue with
           </span>
         </div>
@@ -196,7 +204,7 @@ function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
         Don&apos;t have an account?{" "}
         <Link
           href="/register"
-          className="font-medium text-accent hover:text-primary transition-colors"
+          className="font-medium text-primary hover:underline"
         >
           Create one
         </Link>
@@ -208,7 +216,11 @@ function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
 export function LoginClient({ googleEnabled }: { googleEnabled: boolean }) {
   return (
     <Suspense
-      fallback={<div className="glass-card p-8 h-[420px] shimmer rounded-xl" />}
+      fallback={
+        <div className="spatial-card p-8 h-[420px] flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        </div>
+      }
     >
       <LoginForm googleEnabled={googleEnabled} />
     </Suspense>

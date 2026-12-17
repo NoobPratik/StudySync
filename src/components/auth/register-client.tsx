@@ -5,12 +5,13 @@ import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { User, Mail, Lock, Loader2, ArrowRight } from "lucide-react";
+import { User, Mail, Lock, Loader2, ArrowRight, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { signUp, signIn } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 
 export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
   const router = useRouter();
@@ -19,6 +20,12 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const strengthScore =
+    (password.length >= 8 ? 1 : 0) +
+    (/[A-Z]/.test(password) ? 1 : 0) +
+    (/[0-9]/.test(password) ? 1 : 0) +
+    (/[^A-Za-z0-9]/.test(password) ? 1 : 0);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -76,27 +83,35 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
     <motion.div
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4 }}
-      className="glass-card gradient-border p-8 space-y-6"
+      transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+      className="spatial-card gradient-border p-7 sm:p-8 space-y-5"
     >
-      <div className="text-center space-y-2">
-        <Link href="/" className="inline-flex items-center gap-2 mb-2">
-          <Image
-            src="/brand/logo.png"
-            alt="StudySync"
-            width={44}
-            height={44}
-            className="h-11 w-11 rounded-xl object-contain drop-shadow-[0_0_16px_rgba(124,58,237,0.45)]"
-          />
-        </Link>
-        <h1 className="text-2xl font-bold text-foreground">Create account</h1>
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <Link href="/" className="inline-flex items-center gap-2">
+            <Image
+              src="/brand/logo.png"
+              alt="StudySync"
+              width={36}
+              height={36}
+              className="h-9 w-9 rounded-xl object-contain"
+            />
+          </Link>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary">
+            <Sparkles className="h-3 w-3" />
+            New Workspace
+          </span>
+        </div>
+        <h1 className="font-display text-2xl font-bold text-foreground pt-1">
+          Create account
+        </h1>
         <p className="text-sm text-muted-foreground">
-          Set up your universal student command center
+          Set up your universal student command center.
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="space-y-2">
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        <div className="space-y-1.5">
           <Label htmlFor="name">Full Name</Label>
           <div className="relative">
             <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -112,7 +127,7 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label htmlFor="email">Email</Label>
           <div className="relative">
             <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -129,7 +144,7 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label htmlFor="password">Password</Label>
           <div className="relative">
             <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -145,9 +160,26 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
               autoComplete="new-password"
             />
           </div>
+          {password.length > 0 && (
+            <div className="grid grid-cols-4 gap-1 pt-1">
+              {[1, 2, 3, 4].map((lvl) => (
+                <span
+                  key={lvl}
+                  className={cn(
+                    "h-1 rounded-full transition-colors",
+                    strengthScore >= lvl
+                      ? strengthScore >= 3
+                        ? "bg-success"
+                        : "bg-warning"
+                      : "bg-muted",
+                  )}
+                />
+              ))}
+            </div>
+          )}
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label htmlFor="confirmPassword">Confirm Password</Label>
           <div className="relative">
             <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -190,7 +222,7 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
           <span className="w-full border-t border-border" />
         </div>
         <div className="relative flex justify-center text-xs uppercase">
-          <span className="bg-card px-2 text-muted-foreground">
+          <span className="bg-card px-2.5 text-muted-foreground">
             Or continue with
           </span>
         </div>
@@ -227,7 +259,7 @@ export function RegisterClient({ googleEnabled }: { googleEnabled: boolean }) {
         Already have an account?{" "}
         <Link
           href="/login"
-          className="font-medium text-accent hover:text-primary transition-colors"
+          className="font-medium text-primary hover:underline"
         >
           Sign in
         </Link>

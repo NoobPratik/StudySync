@@ -293,7 +293,7 @@ export default function ProfilePage() {
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   disabled={uploadingAvatar}
-                  className="absolute -bottom-1.5 -right-1.5 h-7 w-7 rounded-full bg-primary text-white border border-background flex items-center justify-center shadow cursor-pointer hover:bg-primary/90"
+                  className="absolute -bottom-1.5 -right-1.5 h-7 w-7 rounded-full bg-primary text-primary-foreground border border-background flex items-center justify-center shadow cursor-pointer hover:brightness-110"
                   title="Upload photo"
                 >
                   {uploadingAvatar ? (
@@ -345,7 +345,7 @@ export default function ProfilePage() {
             </div>
 
             {/* Live PDF / AI Header Card Preview */}
-            <div className="rounded-xl border border-white/[0.08] bg-black/30 p-3.5 space-y-2">
+            <div className="rounded-xl border border-glass-border bg-muted/35 p-3.5 space-y-2">
               <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
                 <span className="inline-flex items-center gap-1 text-accent">
                   <BadgeCheck className="h-3.5 w-3.5 text-primary" />
@@ -393,7 +393,7 @@ export default function ProfilePage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
 
@@ -406,7 +406,7 @@ export default function ProfilePage() {
                   placeholder="e.g., RV University"
                   value={institution}
                   onChange={(e) => setInstitution(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
 
@@ -419,7 +419,7 @@ export default function ProfilePage() {
                   placeholder="e.g., B.Tech CSE"
                   value={program}
                   onChange={(e) => setProgram(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
 
@@ -432,7 +432,7 @@ export default function ProfilePage() {
                   placeholder="e.g., Computer Science"
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
             </div>
@@ -447,7 +447,7 @@ export default function ProfilePage() {
                   placeholder="e.g., 1st Year"
                   value={year}
                   onChange={(e) => setYear(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
 
@@ -460,7 +460,7 @@ export default function ProfilePage() {
                   placeholder="e.g., Sem 2"
                   value={semester}
                   onChange={(e) => setSemester(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
 
@@ -473,7 +473,7 @@ export default function ProfilePage() {
                   placeholder="e.g., C"
                   value={section}
                   onChange={(e) => setSection(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
 
@@ -486,7 +486,7 @@ export default function ProfilePage() {
                   placeholder="e.g., 42"
                   value={rollNo}
                   onChange={(e) => setRollNo(e.target.value)}
-                  className="bg-black/25 border-white/10"
+                  className="bg-input/70 border-glass-border"
                 />
               </div>
             </div>
@@ -501,7 +501,7 @@ export default function ProfilePage() {
                   placeholder="e.g., 1RVU25CSE042"
                   value={usn}
                   onChange={(e) => setUsn(e.target.value)}
-                  className="bg-black/25 border-white/10 font-mono"
+                  className="bg-input/70 border-glass-border font-mono"
                 />
               </div>
 
@@ -553,7 +553,7 @@ export default function ProfilePage() {
                       onChange={(e) =>
                         updateCustomField(idx, "label", e.target.value)
                       }
-                      className="col-span-5 h-9 text-xs bg-black/25 border-white/10"
+                      className="col-span-5 h-9 text-xs bg-input/70 border-glass-border"
                     />
                     <Input
                       placeholder="Value (e.g., B2)"
@@ -561,7 +561,7 @@ export default function ProfilePage() {
                       onChange={(e) =>
                         updateCustomField(idx, "value", e.target.value)
                       }
-                      className="col-span-6 h-9 text-xs bg-black/25 border-white/10"
+                      className="col-span-6 h-9 text-xs bg-input/70 border-glass-border"
                     />
                     <Button
                       type="button"

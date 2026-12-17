@@ -746,7 +746,7 @@ export default function ConnectP2PPage() {
 
       {/* Own Connect P2P Setup Modal (dedicated to Connect P2P!) */}
       <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
-        <DialogContent className="w-[95vw] max-w-2xl bg-[#0c0c1e]/98 border-glass-border/80 p-0 overflow-hidden max-h-[90vh] flex flex-col">
+        <DialogContent className="w-[95vw] max-w-2xl bg-card/98 border-glass-border p-0 overflow-hidden max-h-[90vh] flex flex-col">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-glass-border/50 bg-gradient-to-r from-emerald-500/10 via-transparent to-transparent">
             <DialogTitle className="text-base flex items-center gap-2">
               <SlidersHorizontal className="h-4 w-4 text-emerald-400" />
@@ -923,7 +923,7 @@ export default function ConnectP2PPage() {
         open={Boolean(reqPeer)}
         onOpenChange={(open) => !open && setReqPeer(null)}
       >
-        <DialogContent className="w-[95vw] max-w-md bg-[#0c0c1e]/98 border-glass-border/80 p-0 overflow-hidden">
+        <DialogContent className="w-[95vw] max-w-md bg-card/98 border-glass-border p-0 overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-glass-border/50 bg-gradient-to-r from-emerald-500/10 via-transparent to-transparent">
             <DialogTitle className="text-base">
               Connect with {reqPeer?.displayName}

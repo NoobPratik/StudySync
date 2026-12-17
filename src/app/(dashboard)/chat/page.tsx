@@ -2075,7 +2075,7 @@ function ChatWorkspace() {
                     <div key={m.id} className="space-y-2 max-w-3xl mx-auto">
                       {m.role === "user" ? (
                         <div className="flex items-start gap-2.5 justify-end">
-                          <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm bg-primary text-white space-y-1.5">
+                          <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm bg-primary text-primary-foreground space-y-1.5 shadow-[0_8px_24px_-10px_var(--ss-glow)]">
                             {meta.attachments && meta.attachments.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
                                 {meta.attachments.map((att) => (
@@ -2258,7 +2258,7 @@ function ChatWorkspace() {
                 {pendingPrompt && (
                   <div className="space-y-3 max-w-3xl mx-auto">
                     <div className="flex items-start gap-2.5 justify-end">
-                      <div className="max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm bg-primary text-white">
+                      <div className="max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm bg-primary text-primary-foreground shadow-[0_8px_24px_-10px_var(--ss-glow)]">
                         <p className="whitespace-pre-wrap">{pendingPrompt}</p>
                       </div>
                       <div className="h-7 w-7 rounded-lg bg-secondary/20 flex items-center justify-center shrink-0 mt-0.5">
@@ -2267,7 +2267,7 @@ function ChatWorkspace() {
                     </div>
 
                     <div className="flex items-start gap-2.5 sm:gap-3 justify-start">
-                      <div className="h-7 w-7 rounded-lg bg-primary/15 border border-primary/25 flex items-center justify-center shrink-0 mt-0.5">
+                      <div className="h-7 w-7 rounded-lg bg-primary/15 border border-primary/40 flex items-center justify-center shrink-0 mt-0.5 shadow-[0_0_14px_var(--ss-glow)] animate-pulse">
                         <Bot className="h-3.5 w-3.5 text-primary" />
                       </div>
                       <div className="flex-1 min-w-0 space-y-3">
@@ -2328,7 +2328,7 @@ function ChatWorkspace() {
                 e.preventDefault();
                 sendTutorRequest({ action: "chat" });
               }}
-              className="max-w-3xl mx-auto rounded-2xl border border-white/[0.1] bg-muted/45 backdrop-blur-md px-3 pt-2.5 pb-2 shadow-lg focus-within:border-primary/45 transition-colors"
+              className="max-w-3xl mx-auto rounded-2xl border border-glass-border bg-card/85 backdrop-blur-xl px-3 pt-2.5 pb-2 shadow-[0_16px_42px_-16px_rgba(0,0,0,0.55),inset_0_1px_0_var(--ss-specular)] focus-within:border-primary/55 transition-colors"
             >
               {/* Active Thread + Pending Attachments Chips */}
               {(threadAttachments.length > 0 || pendingAttachments.length > 0) && (

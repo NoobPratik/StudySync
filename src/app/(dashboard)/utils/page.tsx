@@ -379,7 +379,7 @@ export default function UtilitiesPage() {
                     className={cn(
                       "px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors",
                       todoFilter === f
-                        ? "bg-primary text-white"
+                        ? "bg-primary text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -391,14 +391,14 @@ export default function UtilitiesPage() {
 
             <form
               onSubmit={addTodo}
-              className="p-3.5 border-b border-white/[0.06] bg-black/20 space-y-2"
+              className="p-3.5 border-b border-border/70 bg-muted/30 space-y-2"
             >
               <div className="flex items-center gap-2">
                 <Input
                   placeholder="Add task or campus errand..."
                   value={todoTitle}
                   onChange={(e) => setTodoTitle(e.target.value)}
-                  className="h-8 text-xs bg-black/30 border-white/10"
+                  className="h-8 text-xs bg-input/70 border-glass-border"
                 />
                 <Button type="submit" size="sm" variant="glow" className="h-8 px-3 shrink-0">
                   <Plus className="h-3.5 w-3.5" /> Add
@@ -409,7 +409,7 @@ export default function UtilitiesPage() {
                   value={todoCat}
                   onValueChange={(v) => setTodoCat(v as TodoItem["category"])}
                 >
-                  <SelectTrigger className="h-7 text-[11px] w-32 bg-black/30 border-white/10">
+                  <SelectTrigger className="h-7 text-[11px] w-32 bg-input/70 border-glass-border">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -523,7 +523,7 @@ export default function UtilitiesPage() {
                 placeholder="Note title..."
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
-                className="h-9 text-sm font-medium bg-black/25 border-white/10"
+                className="h-9 text-sm font-medium bg-input/70 border-glass-border"
               />
 
               <Textarea
@@ -531,7 +531,7 @@ export default function UtilitiesPage() {
                 placeholder="Jot down lecture thoughts, quick formulas, or rough project outlines..."
                 value={noteContent}
                 onChange={(e) => setNoteContent(e.target.value)}
-                className="text-xs leading-relaxed bg-black/25 border-white/10 flex-1 min-h-[110px]"
+                className="text-xs leading-relaxed bg-input/70 border-glass-border flex-1 min-h-[110px]"
               />
             </div>
 
@@ -703,7 +703,7 @@ export default function UtilitiesPage() {
                             className={cn(
                               "px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
                               viewMode === "OPTIMIZED"
-                                ? "bg-primary text-white"
+                                ? "bg-primary text-primary-foreground"
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
@@ -715,7 +715,7 @@ export default function UtilitiesPage() {
                             className={cn(
                               "px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
                               viewMode === "RAW"
-                                ? "bg-primary text-white"
+                                ? "bg-primary text-primary-foreground"
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >

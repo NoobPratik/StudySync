@@ -145,25 +145,25 @@ const DOW_LABELS: Record<number, string> = {
 };
 
 const COURSE_PALETTE = [
-  { border: "#8B5CF6", bg: "rgba(139, 92, 246, 0.14)", text: "#DDD6FE" }, // Violet
-  { border: "#3B82F6", bg: "rgba(59, 130, 246, 0.14)", text: "#BFDBFE" }, // Blue
-  { border: "#10B981", bg: "rgba(16, 185, 129, 0.14)", text: "#A7F3D0" }, // Emerald
-  { border: "#EC4899", bg: "rgba(236, 72, 153, 0.14)", text: "#FBCFE8" }, // Pink
-  { border: "#06B6D4", bg: "rgba(6, 182, 212, 0.14)", text: "#A5F3FC" },  // Cyan
-  { border: "#6366F1", bg: "rgba(99, 102, 241, 0.14)", text: "#C7D2FE" }, // Indigo
-  { border: "#F59E0B", bg: "rgba(245, 158, 11, 0.14)", text: "#FDE68A" }, // Amber
-  { border: "#14B8A6", bg: "rgba(20, 184, 166, 0.14)", text: "#99F6E4" }, // Teal
+  { border: "#22D3EE", bg: "rgba(34, 211, 238, 0.14)", text: "var(--ss-fg)" },
+  { border: "#818CF8", bg: "rgba(129, 140, 248, 0.14)", text: "var(--ss-fg)" },
+  { border: "#10B981", bg: "rgba(16, 185, 129, 0.14)", text: "var(--ss-fg)" },
+  { border: "#EC4899", bg: "rgba(236, 72, 153, 0.14)", text: "var(--ss-fg)" },
+  { border: "#3B82F6", bg: "rgba(59, 130, 246, 0.14)", text: "var(--ss-fg)" },
+  { border: "#8B5CF6", bg: "rgba(139, 92, 246, 0.14)", text: "var(--ss-fg)" },
+  { border: "#F59E0B", bg: "rgba(245, 158, 11, 0.14)", text: "var(--ss-fg)" },
+  { border: "#14B8A6", bg: "rgba(20, 184, 166, 0.14)", text: "var(--ss-fg)" },
 ];
 
 function getEventPalette(ev: CalendarEvent) {
   if (ev.eventType === "LAB") {
-    return { border: "#F59E0B", bg: "rgba(245, 158, 11, 0.16)", text: "#FDE68A" };
+    return { border: "#F59E0B", bg: "rgba(245, 158, 11, 0.16)", text: "var(--ss-fg)" };
   }
   if (ev.eventType === "EXAM") {
-    return { border: "#EF4444", bg: "rgba(239, 68, 68, 0.18)", text: "#FECACA" };
+    return { border: "#EF4444", bg: "rgba(239, 68, 68, 0.18)", text: "var(--ss-fg)" };
   }
   if (ev.eventType === "HOLIDAY") {
-    return { border: "#10B981", bg: "rgba(16, 185, 129, 0.16)", text: "#A7F3D0" };
+    return { border: "#10B981", bg: "rgba(16, 185, 129, 0.16)", text: "var(--ss-fg)" };
   }
   const key = ev.title.replace(/\s*\(.*?\)/g, "").trim().toUpperCase();
   let hash = 0;
@@ -965,16 +965,16 @@ export default function CalendarPage() {
       {/* Cron-style Obsidian Calendar Command Bar */}
       <div className="studio-shell px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex rounded-lg bg-black/30 border border-white/10 p-0.5 gap-0.5">
+          <div className="inline-flex rounded-xl bg-muted/80 border border-glass-border p-0.5 gap-0.5">
             {(["WEEK", "MONTH", "DAY"] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 onClick={() => setViewMode(mode)}
                 className={cn(
-                  "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                  "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
                   viewMode === mode
-                    ? "bg-primary text-white shadow-sm"
+                    ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -1027,14 +1027,14 @@ export default function CalendarPage() {
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0">
           {viewMode === "WEEK" && (
             <>
-              <div className="inline-flex rounded-lg bg-black/30 border border-white/10 p-0.5 mr-1 shrink-0">
+              <div className="inline-flex rounded-xl bg-muted/80 border border-glass-border p-0.5 mr-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setWeekLayout("GRID")}
                   className={cn(
-                    "px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
+                    "px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors",
                     weekLayout === "GRID"
-                      ? "bg-primary text-white"
+                      ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -1044,9 +1044,9 @@ export default function CalendarPage() {
                   type="button"
                   onClick={() => setWeekLayout("LIST")}
                   className={cn(
-                    "px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors",
+                    "px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors",
                     weekLayout === "LIST"
-                      ? "bg-primary text-white"
+                      ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -1058,7 +1058,7 @@ export default function CalendarPage() {
                 onClick={() =>
                   setWeekendPref(visibleWeekDays.length > 5 ? "HIDE" : "SHOW")
                 }
-                className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-white/10 bg-black/20 text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer mr-1 shrink-0"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-glass-border bg-card/60 text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer mr-1 shrink-0"
                 title="Show or hide Saturday & Sunday columns"
               >
                 {visibleWeekDays.length > 5 ? "7d" : "5d"}
@@ -1252,11 +1252,11 @@ export default function CalendarPage() {
                               top: `${weekNowTopPx}px`,
                               backgroundColor: isTodayInWeek
                                 ? "rgba(244, 63, 94, 0.92)"
-                                : "rgba(139, 92, 246, 0.25)",
+                                : "color-mix(in srgb, var(--ss-primary) 22%, transparent)",
                               borderColor: isTodayInWeek
                                 ? "rgba(251, 113, 133, 0.8)"
-                                : "rgba(167, 139, 250, 0.45)",
-                              color: isTodayInWeek ? "#FFFFFF" : "#DDD6FE",
+                                : "color-mix(in srgb, var(--ss-primary) 45%, transparent)",
+                              color: isTodayInWeek ? "#FFFFFF" : "var(--ss-fg)",
                             }}
                             title={`Current time (${format(nowDate, "h:mm a")})`}
                           >
@@ -1968,11 +1968,11 @@ export default function CalendarPage() {
                               top: `${nowLineTopPx}px`,
                               backgroundColor: isSelectedToday
                                 ? "rgba(244, 63, 94, 0.92)"
-                                : "rgba(139, 92, 246, 0.25)",
+                                : "color-mix(in srgb, var(--ss-primary) 22%, transparent)",
                               borderColor: isSelectedToday
                                 ? "rgba(251, 113, 133, 0.8)"
-                                : "rgba(167, 139, 250, 0.45)",
-                              color: isSelectedToday ? "#FFFFFF" : "#DDD6FE",
+                                : "color-mix(in srgb, var(--ss-primary) 45%, transparent)",
+                              color: isSelectedToday ? "#FFFFFF" : "var(--ss-fg)",
                             }}
                           >
                             {format(nowDate, "h:mm a")}

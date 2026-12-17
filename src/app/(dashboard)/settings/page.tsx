@@ -22,6 +22,7 @@ import {
   KeyRound,
   X,
   RotateCcw,
+  Palette,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { toast } from "sonner";
@@ -34,6 +35,7 @@ import { signOut, useSession } from "@/lib/auth-client";
 import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
 import { OnlinePrivacySettingsCard } from "@/components/online-privacy-settings-card";
 import { StudioSwitch } from "@/components/ui/studio-controls";
+import { StudioCustomizerPanel } from "@/components/theme-customizer";
 import {
   BUILTIN_AI_PRESETS,
   formatContextShort,
@@ -50,7 +52,7 @@ const CONTEXT_WINDOW_PRESETS = [
   { label: "256K", value: 262144 },
 ];
 
-type SettingsSection = "privacy" | "ai" | "notifications" | "timer" | "account";
+type SettingsSection = "appearance" | "privacy" | "ai" | "notifications" | "timer" | "account";
 
 const SETTINGS_NAV: Array<{
   id: SettingsSection;
@@ -58,6 +60,12 @@ const SETTINGS_NAV: Array<{
   desc: string;
   icon: typeof Users;
 }> = [
+  {
+    id: "appearance",
+    label: "Appearance & 3D",
+    desc: "Themes, motion & UI",
+    icon: Palette,
+  },
   {
     id: "privacy",
     label: "Privacy & Online",
@@ -120,7 +128,7 @@ export default function SettingsPage() {
   const router = useRouter();
   const { data: session } = useSession();
 
-  const [section, setSection] = useState<SettingsSection>("privacy");
+  const [section, setSection] = useState<SettingsSection>("appearance");
 
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [shortBreakMinutes, setShortBreakMinutes] = useState(5);
@@ -676,6 +684,26 @@ export default function SettingsPage() {
 
         {/* Focused Right Panel */}
         <div className="lg:col-span-9 min-w-0">
+          {section === "appearance" && (
+            <div className="studio-shell">
+              <div className="px-6 py-4 border-b border-glass-border/60 bg-muted/20 flex items-center justify-between flex-wrap gap-2">
+                <div className="space-y-0.5">
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
+                    <Palette className="h-4 w-4 text-primary" />
+                    Appearance, Theme &amp; 3D Studio
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Customize color system, accent beam, surface depth, density, and 3D/motion effects across the entire app.
+                  </p>
+                </div>
+                <Badge>Live Preview</Badge>
+              </div>
+              <div className="p-6">
+                <StudioCustomizerPanel />
+              </div>
+            </div>
+          )}
+
           {section === "privacy" && <OnlinePrivacySettingsCard />}
 
           {section === "ai" && (
@@ -792,7 +820,7 @@ export default function SettingsPage() {
                                     "inline-flex items-center rounded-lg border text-xs transition-colors overflow-hidden",
                                     isActive
                                       ? "border-primary bg-primary/20 text-foreground"
-                                      : "border-glass-border bg-black/20 text-muted-foreground hover:text-foreground",
+                                      : "border-glass-border bg-input/60 text-muted-foreground hover:text-foreground",
                                   )}
                                 >
                                   <button
@@ -854,7 +882,7 @@ export default function SettingsPage() {
                                     "inline-flex items-center rounded-lg border text-xs transition-colors overflow-hidden",
                                     isActive
                                       ? "border-primary bg-primary/20 text-foreground"
-                                      : "border-glass-border bg-black/20 text-muted-foreground hover:text-foreground",
+                                      : "border-glass-border bg-input/60 text-muted-foreground hover:text-foreground",
                                   )}
                                 >
                                   <button
