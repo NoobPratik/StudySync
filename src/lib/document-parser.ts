@@ -1,13 +1,13 @@
 import path from "path";
 import JSZip from "jszip";
 import { extractText } from "unpdf";
-import { stripNulBytes } from "./text-sanitize";
+import { cleanExtractedDocumentText } from "./text-sanitize";
 
 const MAX_EXTRACTED_CHARS = 150000;
 
 function sanitizeExtractedText(text: string | null | undefined): string | null {
   if (!text) return null;
-  const cleaned = stripNulBytes(text).trim();
+  const cleaned = cleanExtractedDocumentText(text);
   return cleaned || null;
 }
 
@@ -132,7 +132,7 @@ export async function extractTextFromBuffer(
       });
       const formattedPages = pages
         .map((pageText, idx) => {
-          const clean = pageText.replace(/\s+\n/g, "\n").trim();
+          const clean = cleanExtractedDocumentText(pageText);
           return clean ? `[Page ${idx + 1}]\n${clean}` : "";
         })
         .filter(Boolean);

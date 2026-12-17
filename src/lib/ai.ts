@@ -11,10 +11,13 @@ import { AI_PROMPTS } from "./ai-prompts";
 import { ensureActiveTerm } from "./terms";
 import {
   getProviderKeyFromBaseUrl,
+  isCloudProviderUrl,
+  parseHiddenBuiltinPresets,
   parseProviderApiKeys,
   parseSavedPresets,
   type AiPreset,
 } from "./ai-presets";
+import { cleanExtractedDocumentText } from "./text-sanitize";
 import type { AiToolCall, AiToolDefinition } from "./note-tools";
 
 const UPLOAD_ROOT = path.resolve(
@@ -143,6 +146,7 @@ export interface AiConfigData {
   apiKey: string | null;
   providerApiKeys: Record<string, string>;
   savedPresets: AiPreset[];
+  hiddenBuiltinPresets: string[];
   activePresetId: string | null;
   model: string;
   fastModel: string | null;
@@ -317,6 +321,7 @@ export async function getUserAiConfig(userId: string): Promise<AiConfigData> {
     apiKey: resolvedApiKey,
     providerApiKeys,
     savedPresets: parseSavedPresets(cfg?.savedPresets),
+    hiddenBuiltinPresets: parseHiddenBuiltinPresets(cfg?.hiddenBuiltinPresets),
     activePresetId: cfg?.activePresetId || null,
     model: cfg?.model || "qwen3.5:9b",
     fastModel: cfg?.fastModel || null,
@@ -521,6 +526,7 @@ export async function callAiChat(options: {
     argsJson: string,
   ) => Promise<{ resultJson: string; summary?: string }>;
   maxToolRounds?: number;
+  onToolsUnsupported?: () => Promise<ChatMessageInput[] | null>;
 }): Promise<{ content: string; thinking: string; model: string }> {
   const startedAt = Date.now();
   const cfg = await getUserAiConfig(options.userId);
@@ -652,6 +658,7 @@ export async function callAiChat(options: {
           Authorization: `Bearer ${cfg.apiKey || "ollama"}`,
         };
 
+        const isCloud = isCloudProviderUrl(cfg.baseUrl);
         const bodyObj: Record<string, unknown> = {
           model: selectedModel,
           messages: currentMessages,
@@ -664,10 +671,12 @@ export async function callAiChat(options: {
             ? { repeat_penalty: options.repeatPenalty }
             : {}),
           ...(options.think === false
-            ? {
-              reasoning_effort: "none",
-              chat_template_kwargs: { enable_thinking: false },
-            }
+            ? isCloud
+              ? { reasoning_effort: "none" }
+              : {
+                  reasoning_effort: "none",
+                  chat_template_kwargs: { enable_thinking: false },
+                }
             : {}),
           ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
           ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
@@ -696,16 +705,26 @@ export async function callAiChat(options: {
         let resText = await readIncomingText(httpRes.stream);
 
         if (httpRes.statusCode === 400) {
+          const hadTools = offerTools;
           if (offerTools && /tool/i.test(resText)) {
             toolsAllowed = false;
           }
           delete bodyObj.tools;
           delete bodyObj.tool_choice;
-          delete bodyObj.response_format;
+          if (/response_format|json_object/i.test(resText)) {
+            delete bodyObj.response_format;
+          }
           delete bodyObj.repeat_penalty;
           delete bodyObj.presence_penalty;
           delete bodyObj.reasoning_effort;
           delete bodyObj.chat_template_kwargs;
+          if (hadTools && round === 0 && options.onToolsUnsupported) {
+            const fallbackMsgs = await options.onToolsUnsupported().catch(() => null);
+            if (fallbackMsgs) {
+              currentMessages = fallbackMsgs;
+              bodyObj.messages = fallbackMsgs;
+            }
+          }
           httpRes = await postAiHttpStream({
             url: endpoint,
             headers,
@@ -714,6 +733,17 @@ export async function callAiChat(options: {
             signal: options.signal,
           });
           resText = await readIncomingText(httpRes.stream);
+          if (httpRes.statusCode === 400 && bodyObj.response_format) {
+            delete bodyObj.response_format;
+            httpRes = await postAiHttpStream({
+              url: endpoint,
+              headers,
+              body: JSON.stringify(bodyObj),
+              timeoutMs,
+              signal: options.signal,
+            });
+            resText = await readIncomingText(httpRes.stream);
+          }
         }
 
         if (httpRes.statusCode < 200 || httpRes.statusCode >= 300) {
@@ -848,6 +878,7 @@ export async function callAiChatStream(options: {
     argsJson: string,
   ) => Promise<{ resultJson: string; summary?: string }>;
   maxToolRounds?: number;
+  onToolsUnsupported?: () => Promise<ChatMessageInput[] | null>;
   onToken: (token: string) => void;
   onThinking?: (thinkingToken: string) => void;
 }): Promise<{ content: string; thinking: string; model: string }> {
@@ -1081,6 +1112,7 @@ export async function callAiChatStream(options: {
     }
 
     if (!roundHandled) {
+      const isCloud = isCloudProviderUrl(cfg.baseUrl);
       const bodyObj: Record<string, unknown> = {
         model: selectedModel,
         messages: currentMessages,
@@ -1093,10 +1125,12 @@ export async function callAiChatStream(options: {
           ? { repeat_penalty: options.repeatPenalty }
           : {}),
         ...(options.think === false
-          ? {
-            reasoning_effort: "none",
-            chat_template_kwargs: { enable_thinking: false },
-          }
+          ? isCloud
+            ? { reasoning_effort: "none" }
+            : {
+                reasoning_effort: "none",
+                chat_template_kwargs: { enable_thinking: false },
+              }
           : {}),
         stream: true,
         ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
@@ -1132,16 +1166,26 @@ export async function callAiChatStream(options: {
 
       if (httpRes.statusCode === 400) {
         const errBody = await readIncomingText(httpRes.stream).catch(() => "");
+        const hadTools = offerTools;
         if (offerTools && /tool/i.test(errBody)) {
           toolsAllowed = false;
         }
         delete bodyObj.tools;
         delete bodyObj.tool_choice;
-        delete bodyObj.response_format;
+        if (/response_format|json_object/i.test(errBody)) {
+          delete bodyObj.response_format;
+        }
         delete bodyObj.repeat_penalty;
         delete bodyObj.presence_penalty;
         delete bodyObj.reasoning_effort;
         delete bodyObj.chat_template_kwargs;
+        if (hadTools && round === 0 && options.onToolsUnsupported) {
+          const fallbackMsgs = await options.onToolsUnsupported().catch(() => null);
+          if (fallbackMsgs) {
+            currentMessages = fallbackMsgs;
+            bodyObj.messages = fallbackMsgs;
+          }
+        }
         httpRes = await postAiHttpStream({
           url: endpoint,
           headers,
@@ -1149,6 +1193,17 @@ export async function callAiChatStream(options: {
           timeoutMs,
           signal: options.signal,
         });
+        if (httpRes.statusCode === 400 && bodyObj.response_format) {
+          await readIncomingText(httpRes.stream).catch(() => "");
+          delete bodyObj.response_format;
+          httpRes = await postAiHttpStream({
+            url: endpoint,
+            headers,
+            body: JSON.stringify(bodyObj),
+            timeoutMs,
+            signal: options.signal,
+          });
+        }
       }
 
       if (httpRes.statusCode < 200 || httpRes.statusCode >= 300) {
@@ -1445,20 +1500,78 @@ export async function callAiChatStream(options: {
   };
 }
 
+function repairJsonCandidate(text: string): string {
+  // Fix invalid escape sequences inside JSON strings (e.g. unescaped LaTeX \frac, \begin, \lambda, \[)
+  // while preserving valid escapes (\", \\, \/, \b, \f, \n, \r, \t, \uXXXX).
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = text[i + 1] ?? "";
+      if (next === '"' || next === "\\" || next === "/" || next === "n" || next === "r" || next === "t") {
+        out += ch + next;
+        i++;
+      } else if (next === "u" && /^[0-9a-fA-F]{4}/.test(text.slice(i + 2, i + 6))) {
+        out += text.slice(i, i + 6);
+        i += 5;
+      } else if (next === "b" || next === "f") {
+        // Note: \begin or \frac or \bmatrix in LaTeX often starts with \b or \f!
+        const after = text[i + 2] ?? "";
+        if (/[a-zA-Z]/.test(after)) {
+          out += "\\\\";
+        } else {
+          out += ch + next;
+          i++;
+        }
+      } else {
+        out += "\\\\";
+      }
+      continue;
+    }
+    if (ch === "\n") {
+      out += "\\n";
+    } else if (ch === "\r") {
+      out += "\\r";
+    } else if (ch === "\t") {
+      out += "\\t";
+    } else {
+      out += ch;
+    }
+  }
+  // Remove trailing commas before } or ]
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
 export function extractJsonFromAi<T>(raw: string): T {
   const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const fenced = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = (fenced ? fenced[1] : withoutThink).trim();
-  try {
-    return JSON.parse(candidate) as T;
-  } catch {
-    const firstBrace = candidate.indexOf("{");
-    const lastBrace = candidate.lastIndexOf("}");
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  const sliced =
+    firstBrace !== -1 && lastBrace > firstBrace
+      ? candidate.slice(firstBrace, lastBrace + 1)
+      : candidate;
+
+  for (const attempt of [candidate, sliced, repairJsonCandidate(sliced)]) {
+    try {
+      return JSON.parse(attempt) as T;
+    } catch {
+      // Try next repair pass
     }
-    throw new Error("AI did not return valid JSON.");
   }
+  throw new Error("AI did not return valid JSON.");
 }
 
 export async function ensureNoteText(
@@ -1477,12 +1590,18 @@ export async function ensureNoteText(
     note.extractedText.length >= 34800 &&
     note.extractedText.length <= 35100;
 
-  if (note.extractedText && !legacyTruncated) return note.extractedText;
+  if (note.extractedText && !legacyTruncated) {
+    return cleanExtractedDocumentText(note.extractedText);
+  }
 
   const fullPath = path.resolve(UPLOAD_ROOT, note.filePath);
-  if (!fullPath.startsWith(UPLOAD_ROOT)) return note.extractedText;
+  if (!fullPath.startsWith(UPLOAD_ROOT)) {
+    return note.extractedText ? cleanExtractedDocumentText(note.extractedText) : null;
+  }
   const buffer = await fs.readFile(fullPath).catch(() => null);
-  if (!buffer) return note.extractedText;
+  if (!buffer) {
+    return note.extractedText ? cleanExtractedDocumentText(note.extractedText) : null;
+  }
   const text = await extractTextFromBuffer(buffer, note.fileName, note.fileType);
   if (text && text !== note.extractedText) {
     await prisma.note
@@ -1490,7 +1609,7 @@ export async function ensureNoteText(
       .catch(() => { });
     return text;
   }
-  return note.extractedText || text;
+  return (note.extractedText ? cleanExtractedDocumentText(note.extractedText) : null) || text;
 }
 
 const QUERY_STOP_WORDS = new Set([
@@ -2320,10 +2439,7 @@ function extractQuerySpanFromNote(
 }
 
 function cleanPdfWhitespace(text: string): string {
-  return text
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return cleanExtractedDocumentText(text);
 }
 
 function extractPageRangeFromNote(
@@ -2382,6 +2498,7 @@ export interface CourseStudyContext {
     order: number;
     index: number;
     total: number;
+    sourceNoteId?: string | null;
     startPage?: number | null;
     endPage?: number | null;
   } | null;
@@ -2414,6 +2531,7 @@ export async function buildCourseStudyContext(options: {
   topicId?: string | null;
   maxMaterialChars?: number;
   strictQueryMatch?: boolean;
+  skipPreloadExcerptsIfNotesExist?: boolean;
 }): Promise<CourseStudyContext> {
   const {
     userId,
@@ -2423,6 +2541,7 @@ export async function buildCourseStudyContext(options: {
     topicId: reqTopicId,
     maxMaterialChars: explicitMaxMaterialChars,
     strictQueryMatch = false,
+    skipPreloadExcerptsIfNotesExist = false,
   } = options;
 
   const activeTerm = await ensureActiveTerm(userId);
@@ -2581,6 +2700,7 @@ export async function buildCourseStudyContext(options: {
         order: activeTopic.order,
         index: idx,
         total: activeModule.topics.length,
+        sourceNoteId: activeTopic.sourceNoteId,
         startPage: activeTopic.startPage,
         endPage: activeTopic.endPage,
       };
@@ -2651,165 +2771,169 @@ export async function buildCourseStudyContext(options: {
     }
   }
 
-  // Ensure extractedText is present for candidate notes and score them
-  const loadedTextMap = new Map<string, string>();
-  const loadedNotes: Array<{
-    note: (typeof candidateNotes)[number];
-    text: string;
-    score: number;
-  }> = [];
-
-  const targetModNum = activeModule ? extractModNumHint(activeModule.name) : null;
-  const subjectWords = activeSubject
-    ? getWordSet(`${activeSubject.name} ${activeSubject.code || ""}`)
-    : new Set<string>();
-  const effectiveQueryTokens = strictQueryMatch
-    ? queryTokens.filter((t) => !subjectWords.has(t))
-    : queryTokens;
-  const searchTerms = activeTopic
-    ? significantTokens(activeTopic.name)
-    : effectiveQueryTokens;
-
-  for (const n of candidateNotes.slice(0, 12)) {
-    const text = await ensureNoteText(n);
-    if (!text) continue;
-    loadedTextMap.set(n.id, text);
-
-    let score = 1;
-    const header = `${n.title} ${n.fileName}`;
-    const nModNum = extractModNumHint(header);
-    if (targetModNum && nModNum === targetModNum) score += 60;
-
-    if (activeTopic) {
-      const normTopic = normalizePhrase(activeTopic.name);
-      if (normTopic && normalizePhrase(text).includes(normTopic)) {
-        score += 45;
-      }
-    }
-
-    const headerLower = header.toLowerCase();
-    const textLower = text.toLowerCase();
-    for (const tok of searchTerms) {
-      if (headerLower.includes(tok)) score += 10;
-      if (textLower.includes(tok)) score += 4;
-    }
-
-    loadedNotes.push({ note: n, text, score });
-  }
-
-  loadedNotes.sort((a, b) => b.score - a.score);
-
   const openedNotes: CourseStudyContext["openedNotes"] = [];
   const excerptBlocks: string[] = [];
-  let remainingBudget = maxMaterialChars;
+  const loadedTextMap = new Map<string, string>();
   const allowFastFallback = Boolean(aiConfig.fastModel?.trim());
+  const deferToNoteTools =
+    skipPreloadExcerptsIfNotesExist && subjectScopedNotes.length > 0;
 
-  if (activeTopic) {
-    const nextTopicNames = activeModule
-      ? activeModule.topics
-        .slice((topicMeta?.index ?? 0) + 1)
-        .map((t) => t.name)
-      : [];
-    const usedNoteIds = new Set<string>();
+  if (!deferToNoteTools) {
+    const loadedNotes: Array<{
+      note: (typeof candidateNotes)[number];
+      text: string;
+      score: number;
+    }> = [];
 
-    // Fast exact-page lookup when startPage/endPage were captured during topic extraction
-    if (activeTopic.startPage != null) {
-      const targetNoteItem =
-        (activeTopic.sourceNoteId
-          ? loadedNotes.find((l) => l.note.id === activeTopic.sourceNoteId)
-          : undefined) || loadedNotes[0];
+    const targetModNum = activeModule ? extractModNumHint(activeModule.name) : null;
+    const subjectWords = activeSubject
+      ? getWordSet(`${activeSubject.name} ${activeSubject.code || ""}`)
+      : new Set<string>();
+    const effectiveQueryTokens = strictQueryMatch
+      ? queryTokens.filter((t) => !subjectWords.has(t))
+      : queryTokens;
+    const searchTerms = activeTopic
+      ? significantTokens(activeTopic.name)
+      : effectiveQueryTokens;
 
-      if (targetNoteItem) {
-        const endP = activeTopic.endPage ?? activeTopic.startPage + 2;
-        const pageExcerpt = extractPageRangeFromNote(
-          targetNoteItem.text,
-          activeTopic.startPage,
-          endP,
-          Math.min(remainingBudget, Math.round(maxMaterialChars * 0.72)),
-        );
-        if (pageExcerpt) {
-          usedNoteIds.add(targetNoteItem.note.id);
-          openedNotes.push({
-            id: targetNoteItem.note.id,
-            title: targetNoteItem.note.title,
-            fileName: targetNoteItem.note.fileName,
-            subjectName: targetNoteItem.note.subject?.name || null,
-          });
-          excerptBlocks.push(
-            `[Source: ${targetNoteItem.note.title} (${targetNoteItem.note.fileName}) | Pages ${activeTopic.startPage}–${endP}]\n${pageExcerpt}`,
-          );
-          remainingBudget -= pageExcerpt.length;
+    for (const n of candidateNotes.slice(0, 12)) {
+      const text = await ensureNoteText(n);
+      if (!text) continue;
+      loadedTextMap.set(n.id, text);
+
+      let score = 1;
+      const header = `${n.title} ${n.fileName}`;
+      const nModNum = extractModNumHint(header);
+      if (targetModNum && nModNum === targetModNum) score += 60;
+
+      if (activeTopic) {
+        const normTopic = normalizePhrase(activeTopic.name);
+        if (normTopic && normalizePhrase(text).includes(normTopic)) {
+          score += 45;
         }
       }
-    }
 
-    // Pull primary or supplementary excerpts from remaining matching notes within budget
-    for (const item of loadedNotes.slice(0, 3)) {
-      if (usedNoteIds.has(item.note.id)) continue;
-      if (remainingBudget < (excerptBlocks.length === 0 ? 500 : 2200)) break;
-      const { excerpt, confidence } = await extractTopicSpanFromNote({
-        userId,
-        noteText: cleanPdfWhitespace(item.text),
-        topicName: activeTopic.name,
-        nextTopics: nextTopicNames,
-        maxChars: Math.min(remainingBudget, Math.round(maxMaterialChars * 0.7)),
-        allowFastModelFallback:
-          allowFastFallback && excerptBlocks.length === 0,
-      });
-
-      const minConf = excerptBlocks.length === 0 ? 0 : 16;
-      if (excerpt && (confidence > minConf || (excerptBlocks.length === 0 && confidence === 0))) {
-        usedNoteIds.add(item.note.id);
-        openedNotes.push({
-          id: item.note.id,
-          title: item.note.title,
-          fileName: item.note.fileName,
-          subjectName: item.note.subject?.name || null,
-        });
-        excerptBlocks.push(
-          `[Source: ${item.note.title} (${item.note.fileName})]\n${excerpt}`,
-        );
-        remainingBudget -= excerpt.length;
+      const headerLower = header.toLowerCase();
+      const textLower = text.toLowerCase();
+      for (const tok of searchTerms) {
+        if (headerLower.includes(tok)) score += 10;
+        if (textLower.includes(tok)) score += 4;
       }
+
+      loadedNotes.push({ note: n, text, score });
     }
-  } else {
-    const minNoteHits =
-      strictQueryMatch && effectiveQueryTokens.length >= 2
-        ? 2
-        : strictQueryMatch && effectiveQueryTokens.length >= 1
-          ? 1
-          : 1;
-    const minSegHits = strictQueryMatch && effectiveQueryTokens.length >= 2 ? 2 : 1;
-    for (const item of loadedNotes.slice(0, 3)) {
-      if (remainingBudget < 500) break;
-      const { excerpt, score, distinctHits, bestSegmentHits } =
-        extractQuerySpanFromNote(
-          item.text,
-          query,
-          Math.min(remainingBudget, Math.round(maxMaterialChars * 0.55)),
-          {
-            minDistinctHits: strictQueryMatch ? minNoteHits : 0,
-            minSegmentHits: strictQueryMatch ? minSegHits : 1,
-            excludeTokens: strictQueryMatch ? subjectWords : undefined,
-          },
-        );
-      if (
-        excerpt &&
-        (score > 0 || (!strictQueryMatch && excerptBlocks.length === 0)) &&
-        (!strictQueryMatch ||
-          (distinctHits >= minNoteHits && bestSegmentHits >= minSegHits) ||
-          score >= 25)
-      ) {
-        openedNotes.push({
-          id: item.note.id,
-          title: item.note.title,
-          fileName: item.note.fileName,
-          subjectName: item.note.subject?.name || null,
+
+    loadedNotes.sort((a, b) => b.score - a.score);
+
+    let remainingBudget = maxMaterialChars;
+
+    if (activeTopic) {
+      const nextTopicNames = activeModule
+        ? activeModule.topics
+          .slice((topicMeta?.index ?? 0) + 1)
+          .map((t) => t.name)
+        : [];
+      const usedNoteIds = new Set<string>();
+
+      // Fast exact-page lookup when startPage/endPage were captured during topic extraction
+      if (activeTopic.startPage != null) {
+        const targetNoteItem =
+          (activeTopic.sourceNoteId
+            ? loadedNotes.find((l) => l.note.id === activeTopic.sourceNoteId)
+            : undefined) || loadedNotes[0];
+
+        if (targetNoteItem) {
+          const endP = activeTopic.endPage ?? activeTopic.startPage + 2;
+          const pageExcerpt = extractPageRangeFromNote(
+            targetNoteItem.text,
+            activeTopic.startPage,
+            endP,
+            Math.min(remainingBudget, Math.round(maxMaterialChars * 0.72)),
+          );
+          if (pageExcerpt) {
+            usedNoteIds.add(targetNoteItem.note.id);
+            openedNotes.push({
+              id: targetNoteItem.note.id,
+              title: targetNoteItem.note.title,
+              fileName: targetNoteItem.note.fileName,
+              subjectName: targetNoteItem.note.subject?.name || null,
+            });
+            excerptBlocks.push(
+              `[Source: ${targetNoteItem.note.title} (${targetNoteItem.note.fileName}) | Pages ${activeTopic.startPage}–${endP}]\n${pageExcerpt}`,
+            );
+            remainingBudget -= pageExcerpt.length;
+          }
+        }
+      }
+
+      // Pull primary or supplementary excerpts from remaining matching notes within budget
+      for (const item of loadedNotes.slice(0, 3)) {
+        if (usedNoteIds.has(item.note.id)) continue;
+        if (remainingBudget < (excerptBlocks.length === 0 ? 500 : 2200)) break;
+        const { excerpt, confidence } = await extractTopicSpanFromNote({
+          userId,
+          noteText: cleanPdfWhitespace(item.text),
+          topicName: activeTopic.name,
+          nextTopics: nextTopicNames,
+          maxChars: Math.min(remainingBudget, Math.round(maxMaterialChars * 0.7)),
+          allowFastModelFallback:
+            allowFastFallback && excerptBlocks.length === 0,
         });
-        excerptBlocks.push(
-          `[Source: ${item.note.title} (${item.note.fileName})]\n${excerpt}`,
-        );
-        remainingBudget -= excerpt.length;
+
+        const minConf = excerptBlocks.length === 0 ? 0 : 16;
+        if (excerpt && (confidence > minConf || (excerptBlocks.length === 0 && confidence === 0))) {
+          usedNoteIds.add(item.note.id);
+          openedNotes.push({
+            id: item.note.id,
+            title: item.note.title,
+            fileName: item.note.fileName,
+            subjectName: item.note.subject?.name || null,
+          });
+          excerptBlocks.push(
+            `[Source: ${item.note.title} (${item.note.fileName})]\n${excerpt}`,
+          );
+          remainingBudget -= excerpt.length;
+        }
+      }
+    } else {
+      const minNoteHits =
+        strictQueryMatch && effectiveQueryTokens.length >= 2
+          ? 2
+          : strictQueryMatch && effectiveQueryTokens.length >= 1
+            ? 1
+            : 1;
+      const minSegHits = strictQueryMatch && effectiveQueryTokens.length >= 2 ? 2 : 1;
+      for (const item of loadedNotes.slice(0, 3)) {
+        if (remainingBudget < 500) break;
+        const { excerpt, score, distinctHits, bestSegmentHits } =
+          extractQuerySpanFromNote(
+            item.text,
+            query,
+            Math.min(remainingBudget, Math.round(maxMaterialChars * 0.55)),
+            {
+              minDistinctHits: strictQueryMatch ? minNoteHits : 0,
+              minSegmentHits: strictQueryMatch ? minSegHits : 1,
+              excludeTokens: strictQueryMatch ? subjectWords : undefined,
+            },
+          );
+        if (
+          excerpt &&
+          (score > 0 || (!strictQueryMatch && excerptBlocks.length === 0)) &&
+          (!strictQueryMatch ||
+            (distinctHits >= minNoteHits && bestSegmentHits >= minSegHits) ||
+            score >= 25)
+        ) {
+          openedNotes.push({
+            id: item.note.id,
+            title: item.note.title,
+            fileName: item.note.fileName,
+            subjectName: item.note.subject?.name || null,
+          });
+          excerptBlocks.push(
+            `[Source: ${item.note.title} (${item.note.fileName})]\n${excerpt}`,
+          );
+          remainingBudget -= excerpt.length;
+        }
       }
     }
   }

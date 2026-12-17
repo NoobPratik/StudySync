@@ -18,6 +18,7 @@ import { AI_PROMPTS } from "@/lib/ai-prompts";
 import { ensureActiveTerm } from "@/lib/terms";
 import { formatSearchResultsForPrompt, searchWebTool } from "@/lib/web-search";
 import { createNoteToolExecutor, NOTE_READER_TOOLS } from "@/lib/note-tools";
+import { cleanExtractedDocumentText } from "@/lib/text-sanitize";
 
 const THREAD_INCLUDE = {
   subject: { select: { id: true, name: true, code: true, color: true } },
@@ -206,6 +207,7 @@ export async function POST(request: NextRequest) {
       moduleId: effectiveModuleId,
       topicId: effectiveTopicId,
       maxMaterialChars: budgets.tutorMaterialChars,
+      skipPreloadExcerptsIfNotesExist: true,
     });
 
     if ((action === "explain" || action === "quiz" || action === "mock" || action === "regenerate") && !studyCtx.topic) {
@@ -241,7 +243,7 @@ export async function POST(request: NextRequest) {
       .join("\n");
     const pageHintText =
       studyCtx.topic?.startPage != null
-        ? `Pages ${studyCtx.topic.startPage}${studyCtx.topic.endPage != null && studyCtx.topic.endPage !== studyCtx.topic.startPage ? `–${studyCtx.topic.endPage}` : ""}`
+        ? `Pages ${studyCtx.topic.startPage}${studyCtx.topic.endPage != null && studyCtx.topic.endPage !== studyCtx.topic.startPage ? `–${studyCtx.topic.endPage}` : ""}${studyCtx.topic.sourceNoteId ? ` (noteId="${studyCtx.topic.sourceNoteId}")` : ""}`
         : null;
 
     // Resolve persisted + newly attached context documents/notes/images
@@ -421,13 +423,73 @@ export async function POST(request: NextRequest) {
       studyCtx.subject
     ) {
       userDisplayMessage = `Mock exam questions: ${studyCtx.topic.name}`;
+
+      // Pull compact PYQ Question Archetypes matching this topic/module without filling context with raw papers
+      let pyqArchetypesBlock = "";
+      const subjectArchetypes = await prisma.questionArchetype.findMany({
+        where: { userId: user.id, subjectId: studyCtx.subject.id },
+        orderBy: [{ frequency: "desc" }, { updatedAt: "desc" }],
+        take: 40,
+      });
+
+      if (subjectArchetypes.length > 0) {
+        const topicWords = studyCtx.topic.name
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((w) => w.length >= 3);
+
+        const rankedArch = subjectArchetypes
+          .map((arch) => {
+            let sc = arch.moduleId === studyCtx.module!.id ? 25 : 0;
+            const hay = `${arch.title} ${arch.topicTags} ${arch.cognitiveAction}`.toLowerCase();
+            for (const w of topicWords) {
+              if (hay.includes(w)) sc += 12;
+            }
+            return { arch, sc };
+          })
+          .sort((a, b) => b.sc - a.sc || b.arch.frequency - a.arch.frequency);
+
+        const matched = rankedArch.filter((x) => x.sc > 0).slice(0, 6);
+        const chosen = matched.length > 0 ? matched : rankedArch.slice(0, 4);
+
+        const styleCounts = new Map<string, number>();
+        for (const a of subjectArchetypes) {
+          styleCounts.set(a.questionStyle, (styleCounts.get(a.questionStyle) || 0) + a.frequency);
+        }
+        const styleSummary = Array.from(styleCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([st, cnt]) => `${st}: ${cnt}`)
+          .join(", ");
+
+        pyqArchetypesBlock = [
+          `Subject PYQ Style Distribution: ${styleSummary}`,
+          ...chosen.map(
+            ({ arch }, i) =>
+              `${i + 1}. [${arch.questionStyle}, ~${arch.typicalMarks}M, seen ${arch.frequency}x] ${arch.title}\n   Action: ${arch.cognitiveAction}\n   Pattern: ${arch.templateStructure}\n   Example: ${arch.examplePrompt.slice(0, 260)}`,
+          ),
+        ].join("\n");
+      } else {
+        const fallbackSample = await prisma.samplePaper.findFirst({
+          where: { userId: user.id, subjectId: studyCtx.subject.id },
+          orderBy: { createdAt: "desc" },
+          select: { title: true, extractedText: true },
+        });
+        if (fallbackSample?.extractedText) {
+          const cleanedSample = cleanExtractedDocumentText(fallbackSample.extractedText);
+          pyqArchetypesBlock = `Sample Paper Excerpt (${fallbackSample.title} — match this question-solving style):\n${cleanedSample.slice(0, 1800)}`;
+        }
+      }
+
       aiRequest = AI_PROMPTS.mockTopicQuestions({
         subjectName: studyCtx.subject.name,
         moduleName: studyCtx.module.name,
         topicName: studyCtx.topic.name,
+        pageHint: pageHintText,
         materialExcerpts: studyCtx.materialExcerpts,
         notesInventory: notesInventoryText,
         hasUploadedNotes,
+        pyqArchetypesBlock,
         customInstructions: cfg.customInstructions,
         attachmentsBlock,
         history: historyMessages,
@@ -456,6 +518,30 @@ export async function POST(request: NextRequest) {
         think,
       });
     }
+
+    const buildToolFallbackMessages = async () => {
+      if (!hasUploadedNotes) return null;
+      const fallbackCtx = await buildCourseStudyContext({
+        userId: user.id,
+        query: retrievalQuery,
+        subjectId: effectiveSubjectId,
+        moduleId: effectiveModuleId,
+        topicId: effectiveTopicId,
+        maxMaterialChars: Math.min(budgets.tutorMaterialChars, 9000),
+        skipPreloadExcerptsIfNotesExist: false,
+      });
+      if (!fallbackCtx.materialExcerpts) return null;
+      const sysMsg = aiRequest.messages[0];
+      if (!sysMsg || sysMsg.role !== "system" || typeof sysMsg.content !== "string") {
+        return null;
+      }
+      const patchedMessages = [...aiRequest.messages];
+      patchedMessages[0] = {
+        ...sysMsg,
+        content: `${sysMsg.content}\n\n=== FALLBACK COURSE EXCERPTS (tools unavailable on this endpoint) ===\n${fallbackCtx.materialExcerpts}`,
+      };
+      return patchedMessages;
+    };
 
     const serializedAttachmentsJson =
       persistedThreadAttachments.length > 0
@@ -568,6 +654,7 @@ export async function POST(request: NextRequest) {
               ...aiRequest,
               tools: noteTools ? NOTE_READER_TOOLS : undefined,
               onToolCall: noteTools ? noteTools.execute : undefined,
+              onToolsUnsupported: noteTools ? buildToolFallbackMessages : undefined,
               maxToolRounds: 5,
               onThinking: (text) => sendEvent("thinking", { text }),
               onToken: (text) => sendEvent("token", { text }),
@@ -661,6 +748,7 @@ export async function POST(request: NextRequest) {
       ...aiRequest,
       tools: syncNoteTools ? NOTE_READER_TOOLS : undefined,
       onToolCall: syncNoteTools ? syncNoteTools.execute : undefined,
+      onToolsUnsupported: syncNoteTools ? buildToolFallbackMessages : undefined,
       maxToolRounds: 5,
     });
 

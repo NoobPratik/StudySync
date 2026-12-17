@@ -12,6 +12,7 @@ import {
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 import { ensureActiveTerm } from "@/lib/terms";
+import { cleanExtractedDocumentText } from "@/lib/text-sanitize";
 
 export async function GET() {
   const user = await getApiUser();
@@ -96,7 +97,7 @@ export async function POST(request: NextRequest) {
     const cfg = await getUserAiConfig(user.id);
     const budgets = computeAiBudgets(cfg.contextWindow);
 
-    const [samplePaper, notes, courseCtx] = await Promise.all([
+    const [samplePaper, notes, courseCtx, archetypes] = await Promise.all([
       samplePaperId
         ? prisma.samplePaper.findFirst({
             where: { id: samplePaperId, userId: user.id },
@@ -128,6 +129,15 @@ export async function POST(request: NextRequest) {
             maxMaterialChars: budgets.mockExamNotesChars,
           })
         : Promise.resolve(null),
+      prisma.questionArchetype.findMany({
+        where: {
+          userId: user.id,
+          subjectId: subject.id,
+          ...(selectedModule ? { moduleId: selectedModule.id } : {}),
+        },
+        orderBy: [{ frequency: "desc" }, { updatedAt: "desc" }],
+        take: 30,
+      }),
     ]);
 
     const scopedModules = selectedModule ? [selectedModule] : subject.modules;
@@ -154,11 +164,40 @@ export async function POST(request: NextRequest) {
         Math.floor(budgets.mockExamNotesChars / Math.max(1, validNotes.length)),
       );
       notesSummary = validNotes
-        .map((n) => `[Note: ${n.title}]\n${n.text.slice(0, perNoteBudget)}`)
+        .map(
+          (n) =>
+            `[Note: ${n.title}]\n${cleanExtractedDocumentText(n.text).slice(0, perNoteBudget)}`,
+        )
         .join("\n\n");
+    } else {
+      notesSummary = cleanExtractedDocumentText(notesSummary);
     }
 
-    if (!syllabusSummary && !notesSummary && !samplePaper) {
+    let archetypesSummary = "";
+    if (archetypes.length > 0) {
+      const styleCounts = new Map<string, number>();
+      for (const a of archetypes) {
+        styleCounts.set(a.questionStyle, (styleCounts.get(a.questionStyle) || 0) + a.frequency);
+      }
+      const styleSummary = Array.from(styleCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([st, cnt]) => `${st}: ${cnt}`)
+        .join(", ");
+
+      archetypesSummary = [
+        `PYQ Style Breakdown: ${styleSummary}`,
+        ...archetypes.slice(0, 22).map(
+          (a, i) =>
+            `${i + 1}. [${a.questionStyle}, ~${a.typicalMarks}M, seen ${a.frequency}x] ${a.title} — ${a.cognitiveAction} (Pattern: ${a.templateStructure})`,
+        ),
+      ].join("\n");
+    }
+
+    const cleanedSampleText = samplePaper?.extractedText
+      ? cleanExtractedDocumentText(samplePaper.extractedText)
+      : null;
+
+    if (!syllabusSummary && !notesSummary && !samplePaper && !archetypesSummary) {
       return NextResponse.json(
         {
           error:
@@ -175,8 +214,11 @@ export async function POST(request: NextRequest) {
       durationMinutes,
       focusInstructions,
       samplePaperTitle: samplePaper?.title,
-      samplePaperText: samplePaper?.extractedText,
-      maxSampleChars: budgets.mockExamSampleChars,
+      samplePaperText: cleanedSampleText,
+      archetypesSummary: archetypesSummary || null,
+      maxSampleChars: archetypesSummary
+        ? Math.min(3200, budgets.mockExamSampleChars)
+        : budgets.mockExamSampleChars,
       syllabusSummary,
       notesSummary,
     });
@@ -188,7 +230,7 @@ export async function POST(request: NextRequest) {
       ...aiRequest,
     });
 
-    const parsedExam = extractJsonFromAi<{
+    type ParsedExamShape = {
       title?: string;
       totalMarks?: number;
       durationMinutes?: number;
@@ -205,7 +247,54 @@ export async function POST(request: NextRequest) {
           markingScheme?: string;
         }>;
       }>;
-    }>(content);
+    };
+
+    let parsedExam: ParsedExamShape;
+    try {
+      parsedExam = extractJsonFromAi<ParsedExamShape>(content);
+    } catch {
+      // Fallback: if the model ignored json_object mode and emitted a Markdown document, convert it cleanly to JSON
+      const repaired = await callAiChat({
+        userId: user.id,
+        logFeature: "mock_exam_json_repair",
+        tier: "fast",
+        think: false,
+        jsonMode: true,
+        temperature: 0.1,
+        maxTokens: 4000,
+        signal: request.signal,
+        messages: [
+          {
+            role: "system",
+            content: `Convert the following mock exam document into STRICT valid JSON matching this exact schema (escape all LaTeX backslashes as \\\\):
+{
+  "title": "${subject.name} Mock Exam",
+  "totalMarks": ${totalMarks},
+  "durationMinutes": ${durationMinutes},
+  "patternNotes": "Converted from generated exam paper",
+  "sections": [
+    {
+      "title": "Part A",
+      "instructions": "Answer all questions.",
+      "questions": [
+        {
+          "number": "1",
+          "question": "...",
+          "marks": 5,
+          "type": "SHORT",
+          "modelAnswer": "...",
+          "markingScheme": "..."
+        }
+      ]
+    }
+  ]
+}`,
+          },
+          { role: "user", content: content.slice(0, 18000) },
+        ],
+      });
+      parsedExam = extractJsonFromAi<ParsedExamShape>(repaired.content);
+    }
 
     if (!parsedExam.sections || parsedExam.sections.length === 0) {
       return NextResponse.json(

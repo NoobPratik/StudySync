@@ -252,10 +252,15 @@ function ChatWorkspace() {
   const [aiContextWindow, setAiContextWindow] = useState<number>(32768);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [savedPresets, setSavedPresets] = useState<AiPreset[]>([]);
+  const [hiddenBuiltinPresets, setHiddenBuiltinPresets] = useState<string[]>([]);
   const [providerKeyStatus, setProviderKeyStatus] = useState<
     Record<string, { hasKey: boolean; maskedKey: string }>
   >({});
   const [switchingPreset, setSwitchingPreset] = useState(false);
+
+  // Chat grouping in sidebar
+  const [chatGroupBy, setChatGroupBy] = useState<"subject" | "module">("subject");
+  const [collapsedChatGroups, setCollapsedChatGroups] = useState<Record<string, boolean>>({});
 
   const [sending, setSending] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
@@ -359,6 +364,7 @@ function ChatWorkspace() {
       setAiContextWindow(data.config.contextWindow || 32768);
       setActivePresetId(data.config.activePresetId || null);
       setSavedPresets(data.config.savedPresets || []);
+      setHiddenBuiltinPresets(data.config.hiddenBuiltinPresets || []);
       setProviderKeyStatus(data.config.providerKeyStatus || {});
     } catch {
       // Ignore
@@ -561,6 +567,9 @@ function ChatWorkspace() {
           setAiContextWindow(json.config.contextWindow || preset.contextWindow);
           setActivePresetId(json.config.activePresetId || preset.id);
           setSavedPresets(json.config.savedPresets || []);
+          if (json.config.hiddenBuiltinPresets) {
+            setHiddenBuiltinPresets(json.config.hiddenBuiltinPresets);
+          }
           setProviderKeyStatus(json.config.providerKeyStatus || {});
         }
         window.dispatchEvent(new CustomEvent("ai-config-updated"));
@@ -865,20 +874,15 @@ function ChatWorkspace() {
           setIsFullscreen(true);
         }
 
-        const foundTopicName =
-          subjects
-            .flatMap((s) => s.modules)
-            .flatMap((m) => m.topics)
-            .find((t) => t.id === tId)?.name || "topic";
-
-        sendTutorRequest({
-          action: "explain",
-          subjectId: sId,
-          moduleId: mId,
-          topicId: tId,
-          forceNewThread: true,
-          displayLabel: `Explain: ${foundTopicName}`,
-        });
+        const existingForTopic = threads.find((th) => th.topicId === tId);
+        if (existingForTopic) {
+          setActiveThreadId(existingForTopic.id);
+        } else {
+          setActiveThreadId(null);
+        }
+        setPendingAttachments([]);
+        setLastOpenedNotes([]);
+        setLastWebSources([]);
         router.replace("/chat");
       }, 0);
       return () => clearTimeout(timer);
@@ -899,7 +903,7 @@ function ChatWorkspace() {
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [loading, prefsLoaded, searchParams, subjects, sendTutorRequest, router]);
+  }, [loading, prefsLoaded, searchParams, threads, sendTutorRequest, router]);
 
   function startNewChat() {
     setActiveThreadId(null);
@@ -997,23 +1001,22 @@ function ChatWorkspace() {
     });
   }
 
-  async function handleExplainTopicFromRoadmap(topic: TopicItem) {
+  function openTopicChatFromRoadmap(topic: TopicItem) {
     if (!selectedSubject || !selectedModule) return;
+    setSelectedSubjectId(selectedSubject.id);
+    setSelectedModuleId(selectedModule.id);
     setSelectedTopicId(topic.id);
     setMobileDrawerOpen(false);
-    const shouldForceNew = Boolean(
-      activeThread &&
-        activeThread.messages.length > 0 &&
-        activeThread.topicId !== topic.id,
-    );
-    await sendTutorRequest({
-      action: "explain",
-      subjectId: selectedSubject.id,
-      moduleId: selectedModule.id,
-      topicId: topic.id,
-      forceNewThread: shouldForceNew,
-      displayLabel: `Explain: ${topic.name}`,
-    });
+    setPendingAttachments([]);
+    setLastOpenedNotes([]);
+    setLastWebSources([]);
+
+    const existing = threads.find((th) => th.topicId === topic.id);
+    if (existing) {
+      setActiveThreadId(existing.id);
+    } else {
+      setActiveThreadId(null);
+    }
   }
 
   async function handleRegenerateLast() {
@@ -1140,12 +1143,73 @@ function ChatWorkspace() {
     );
   }, [notesList, selectedSubjectId, noteSearchQuery]);
 
+  const visibleBuiltinPresets = useMemo(
+    () => BUILTIN_AI_PRESETS.filter((p) => !hiddenBuiltinPresets.includes(p.id)),
+    [hiddenBuiltinPresets],
+  );
+
+  const groupedThreadSections = useMemo(() => {
+    const groups = new Map<
+      string,
+      { key: string; label: string; subLabel?: string; color?: string; items: Thread[] }
+    >();
+
+    for (const t of threads) {
+      if (chatGroupBy === "module") {
+        const key = t.moduleId
+          ? `mod:${t.moduleId}`
+          : t.subjectId
+            ? `sub:${t.subjectId}`
+            : "general";
+        const label = t.module?.name
+          ? t.module.name
+          : t.subject
+            ? `${t.subject.name} (General)`
+            : "General Chats";
+        const subLabel =
+          t.module && t.subject ? t.subject.code || t.subject.name : undefined;
+        const existing = groups.get(key);
+        if (existing) {
+          existing.items.push(t);
+        } else {
+          groups.set(key, {
+            key,
+            label,
+            subLabel,
+            color: t.subject?.color,
+            items: [t],
+          });
+        }
+      } else {
+        const key = t.subjectId ? `sub:${t.subjectId}` : "general";
+        const label = t.subject
+          ? t.subject.name
+          : "General Chats";
+        const subLabel = t.subject?.code || undefined;
+        const existing = groups.get(key);
+        if (existing) {
+          existing.items.push(t);
+        } else {
+          groups.set(key, {
+            key,
+            label,
+            subLabel,
+            color: t.subject?.color,
+            items: [t],
+          });
+        }
+      }
+    }
+
+    return Array.from(groups.values());
+  }, [threads, chatGroupBy]);
+
   const allDisplayPresets = useMemo(
     () => [
       ...savedPresets.map((p) => ({ ...p, group: "saved" as const })),
-      ...BUILTIN_AI_PRESETS.map((p) => ({ ...p, group: "builtin" as const })),
+      ...visibleBuiltinPresets.map((p) => ({ ...p, group: "builtin" as const })),
     ],
-    [savedPresets],
+    [savedPresets, visibleBuiltinPresets],
   );
 
   const sidebarContent = (
@@ -1234,10 +1298,13 @@ function ChatWorkspace() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleExplainTopicFromRoadmap(t)}
-                        disabled={sending}
+                        onClick={() => openTopicChatFromRoadmap(t)}
                         className="flex-1 text-left min-w-0 cursor-pointer"
-                        title="Start a new chat explaining this topic"
+                        title={
+                          existingTopicThread
+                            ? "Open existing chat for this topic"
+                            : "Open topic chat"
+                        }
                       >
                         <span className="text-[10px] font-mono text-muted-foreground mr-1.5">
                           {idx + 1}.
@@ -1317,39 +1384,117 @@ function ChatWorkspace() {
             No study conversations yet.
           </p>
         ) : (
-          threads.map((t) => (
-            <div
-              key={t.id}
-              className={cn(
-                "flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 text-xs transition-colors",
-                activeThreadId === t.id
-                  ? "bg-primary/20 text-primary"
-                  : "hover:bg-glass-hover text-muted-foreground",
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => selectThread(t)}
-                className="truncate text-left flex-1 cursor-pointer min-w-0"
-              >
-                <span className="block truncate font-medium">{t.title}</span>
-                {t.subject && (
-                  <span className="block truncate text-[10px] opacity-75">
-                    {t.subject.code || t.subject.name}
-                    {t.topic ? ` • ${t.topic.name}` : ""}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => deleteThread(t.id)}
-                className="text-muted-foreground hover:text-destructive cursor-pointer shrink-0 p-1"
-                title="Delete conversation"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-1 px-1 pb-1">
+              <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
+                Group By
+              </span>
+              <div className="flex items-center rounded-md bg-muted/60 p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setChatGroupBy("subject")}
+                  className={cn(
+                    "px-2 py-0.5 rounded cursor-pointer transition-colors",
+                    chatGroupBy === "subject"
+                      ? "bg-primary/25 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Subject
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatGroupBy("module")}
+                  className={cn(
+                    "px-2 py-0.5 rounded cursor-pointer transition-colors",
+                    chatGroupBy === "module"
+                      ? "bg-primary/25 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Module
+                </button>
+              </div>
             </div>
-          ))
+
+            {groupedThreadSections.map((group) => {
+              const isCollapsed = Boolean(collapsedChatGroups[group.key]);
+              return (
+                <div key={group.key} className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedChatGroups((prev) => ({
+                        ...prev,
+                        [group.key]: !prev[group.key],
+                      }))
+                    }
+                    className="w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-md text-[11px] font-semibold text-foreground/90 hover:bg-white/[0.04] cursor-pointer"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                      )}
+                      {group.color && (
+                        <span
+                          className="h-2 w-2 rounded-full shrink-0"
+                          style={{ backgroundColor: group.color }}
+                        />
+                      )}
+                      <span className="truncate">{group.label}</span>
+                      {group.subLabel && (
+                        <span className="text-[10px] font-normal text-muted-foreground truncate">
+                          · {group.subLabel}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                      {group.items.length}
+                    </span>
+                  </button>
+
+                  {!isCollapsed && (
+                    <div className="space-y-0.5 pl-2">
+                      {group.items.map((t) => (
+                        <div
+                          key={t.id}
+                          className={cn(
+                            "flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors",
+                            activeThreadId === t.id
+                              ? "bg-primary/20 text-primary"
+                              : "hover:bg-glass-hover text-muted-foreground",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => selectThread(t)}
+                            className="truncate text-left flex-1 cursor-pointer min-w-0"
+                          >
+                            <span className="block truncate font-medium">{t.title}</span>
+                            {chatGroupBy === "subject" && t.module && (
+                              <span className="block truncate text-[10px] opacity-75">
+                                {t.module.name}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteThread(t.id)}
+                            className="text-muted-foreground hover:text-destructive cursor-pointer shrink-0 p-1"
+                            title="Delete conversation"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
@@ -1738,6 +1883,62 @@ function ChatWorkspace() {
                   </p>
                 </div>
 
+                {selectedTopic && (
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="glow"
+                      disabled={sending}
+                      onClick={() =>
+                        sendTutorRequest({
+                          action: "explain",
+                          topicId: selectedTopic.id,
+                          displayLabel: `Explain: ${selectedTopic.name}`,
+                        })
+                      }
+                      className="h-8 text-xs gap-1.5"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Explain Topic
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={sending}
+                      onClick={() =>
+                        sendTutorRequest({
+                          action: "quiz",
+                          topicId: selectedTopic.id,
+                          displayLabel: `Quiz me on: ${selectedTopic.name}`,
+                        })
+                      }
+                      className="h-8 text-xs gap-1.5"
+                    >
+                      <Brain className="h-3.5 w-3.5 text-primary" />
+                      Quiz Me
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={sending}
+                      onClick={() =>
+                        sendTutorRequest({
+                          action: "mock",
+                          topicId: selectedTopic.id,
+                          displayLabel: `Mock exam questions: ${selectedTopic.name}`,
+                        })
+                      }
+                      className="h-8 text-xs gap-1.5"
+                    >
+                      <ClipboardList className="h-3.5 w-3.5 text-accent" />
+                      Mock Questions
+                    </Button>
+                  </div>
+                )}
+
                 {selectedTopic && existingThreadsForSelectedTopic.length > 0 && (
                   <div className="w-full space-y-1.5 text-left">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -1778,14 +1979,8 @@ function ChatWorkspace() {
                             setSelectedModuleId(module.id);
                             setSelectedTopicId(topic.id);
                             setSidebarTab("ROADMAP");
-                            sendTutorRequest({
-                              action: "explain",
-                              subjectId: subject.id,
-                              moduleId: module.id,
-                              topicId: topic.id,
-                              forceNewThread: true,
-                              displayLabel: `Explain: ${topic.name}`,
-                            });
+                            const existing = threads.find((th) => th.topicId === topic.id);
+                            setActiveThreadId(existing ? existing.id : null);
                           }}
                           className="text-left rounded-xl border border-glass-border bg-muted/40 p-3 hover:border-primary/50 hover:bg-glass-hover transition-colors cursor-pointer space-y-1"
                         >
@@ -1793,10 +1988,10 @@ function ChatWorkspace() {
                             <span className="text-[10px] font-medium text-accent truncate">
                               {subject.code || subject.name} • {module.name}
                             </span>
-                            <Sparkles className="h-3 w-3 text-primary shrink-0" />
+                            <MessageSquare className="h-3 w-3 text-primary shrink-0" />
                           </div>
                           <p className="text-xs font-medium text-foreground line-clamp-2">
-                            Explain: {topic.name}
+                            {topic.name}
                           </p>
                         </button>
                       ))}
@@ -2405,48 +2600,58 @@ function ChatWorkspace() {
                         </>
                       )}
 
-                      <DropdownMenuLabel className="text-[11px] uppercase tracking-wider text-muted-foreground">
-                        Built-In Presets
-                      </DropdownMenuLabel>
-                      {allDisplayPresets
-                        .filter((p) => p.group === "builtin")
-                        .map((p) => {
-                          const pk = getProviderKeyFromBaseUrl(p.baseUrl);
-                          const hasKey = Boolean(providerKeyStatus[pk]?.hasKey);
-                          const isCloud = isCloudProviderUrl(p.baseUrl);
-                          const isCurrent =
-                            activePresetId === p.id ||
-                            (!activePresetId &&
-                              aiBaseUrl === p.baseUrl &&
-                              aiModelName === p.model);
-                          return (
-                            <DropdownMenuItem
-                              key={p.id}
-                              onClick={() => handleApplyPreset(p)}
-                              className="flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-medium truncate">
-                                  {p.name}
-                                </p>
-                                <p className="text-[10px] text-muted-foreground truncate">
-                                  {p.model} · {formatContextShort(p.contextWindow)}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {isCloud && hasKey && (
-                                  <KeyRound
-                                    className="h-3 w-3 text-emerald-400"
-                                    aria-label="API key saved"
-                                  />
-                                )}
-                                {isCurrent && (
-                                  <Check className="h-3.5 w-3.5 text-primary" />
-                                )}
-                              </div>
-                            </DropdownMenuItem>
-                          );
-                        })}
+                      {savedPresets.length === 0 && visibleBuiltinPresets.length === 0 && (
+                        <p className="px-2 py-2 text-[11px] text-muted-foreground">
+                          No presets saved yet. Add one in AI Settings.
+                        </p>
+                      )}
+
+                      {visibleBuiltinPresets.length > 0 && (
+                        <>
+                          <DropdownMenuLabel className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                            Built-In Presets
+                          </DropdownMenuLabel>
+                          {allDisplayPresets
+                            .filter((p) => p.group === "builtin")
+                            .map((p) => {
+                              const pk = getProviderKeyFromBaseUrl(p.baseUrl);
+                              const hasKey = Boolean(providerKeyStatus[pk]?.hasKey);
+                              const isCloud = isCloudProviderUrl(p.baseUrl);
+                              const isCurrent =
+                                activePresetId === p.id ||
+                                (!activePresetId &&
+                                  aiBaseUrl === p.baseUrl &&
+                                  aiModelName === p.model);
+                              return (
+                                <DropdownMenuItem
+                                  key={p.id}
+                                  onClick={() => handleApplyPreset(p)}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-medium truncate">
+                                      {p.name}
+                                    </p>
+                                    <p className="text-[10px] text-muted-foreground truncate">
+                                      {p.model} · {formatContextShort(p.contextWindow)}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {isCloud && hasKey && (
+                                      <KeyRound
+                                        className="h-3 w-3 text-emerald-400"
+                                        aria-label="API key saved"
+                                      />
+                                    )}
+                                    {isCurrent && (
+                                      <Check className="h-3.5 w-3.5 text-primary" />
+                                    )}
+                                  </div>
+                                </DropdownMenuItem>
+                              );
+                            })}
+                        </>
+                      )}
 
                       <DropdownMenuSeparator />
                       <DropdownMenuItem

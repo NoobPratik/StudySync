@@ -1841,10 +1841,10 @@ export default function ProgressPage() {
                                                 ? "bg-primary/20 text-primary hover:bg-primary/30"
                                                 : "text-accent hover:text-primary hover:bg-primary/10",
                                             )}
-                                            title="Explain this topic from your PDF notes"
+                                            title="Open topic chat in AI Tutor"
                                           >
                                             <Bot className="h-3 w-3" />
-                                            <span>Explain</span>
+                                            <span>Open Chat</span>
                                           </button>
                                         )}
 

@@ -217,6 +217,19 @@ export function parseSavedPresets(raw?: string | null): AiPreset[] {
   }
 }
 
+export function parseHiddenBuiltinPresets(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0)),
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function formatContextShort(tokens: number): string {
   if (tokens >= 1024) return `${Math.round(tokens / 1024)}K`;
   return String(tokens);

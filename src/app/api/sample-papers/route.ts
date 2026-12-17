@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
-import { stripNulBytes } from "@/lib/text-sanitize";
+import { cleanExtractedDocumentText, stripNulBytes } from "@/lib/text-sanitize";
 import { ensureActiveTerm } from "@/lib/terms";
 
 export async function GET(request: NextRequest) {
@@ -27,6 +27,7 @@ export async function GET(request: NextRequest) {
       fileName: true,
       createdAt: true,
       subject: { select: { id: true, name: true, code: true, color: true } },
+      _count: { select: { archetypes: true } },
     },
     orderBy: { createdAt: "desc" },
   });
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
         subjectId,
         title: stripNulBytes(title || "Previous Year Question Paper"),
         fileName: stripNulBytes(fileName),
-        extractedText: stripNulBytes(extractedText).slice(0, 15000),
+        extractedText: cleanExtractedDocumentText(extractedText).slice(0, 120000),
       },
       select: {
         id: true,
@@ -101,6 +102,7 @@ export async function POST(request: NextRequest) {
         fileName: true,
         createdAt: true,
         subject: { select: { id: true, name: true, code: true, color: true } },
+        _count: { select: { archetypes: true } },
       },
     });
 

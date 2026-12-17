@@ -9,6 +9,7 @@ import {
   getProviderKeyFromBaseUrl,
   isCloudProviderUrl,
   maskApiKey,
+  parseHiddenBuiltinPresets,
   parseProviderApiKeys,
   parseSavedPresets,
   type AiPreset,
@@ -58,6 +59,7 @@ function serializeConfigResponse(params: {
   apiKey: string | null;
   providerApiKeys: Record<string, string>;
   savedPresets: AiPreset[];
+  hiddenBuiltinPresets?: string[];
   activePresetId: string | null;
   model: string;
   fastModel: string | null;
@@ -82,6 +84,7 @@ function serializeConfigResponse(params: {
       debugMode: params.debugMode,
       activePresetId: params.activePresetId,
       savedPresets: params.savedPresets,
+      hiddenBuiltinPresets: params.hiddenBuiltinPresets || [],
       providerKeyStatus: buildProviderKeyStatus(params.providerApiKeys),
     },
   };
@@ -180,6 +183,7 @@ export async function PUT(request: NextRequest) {
         apiKey: saved.apiKey,
         providerApiKeys: vault,
         savedPresets: parseSavedPresets(saved.savedPresets),
+        hiddenBuiltinPresets: parseHiddenBuiltinPresets(saved.hiddenBuiltinPresets),
         activePresetId: saved.activePresetId,
         model: saved.model,
         fastModel: saved.fastModel,
@@ -293,6 +297,7 @@ export async function POST(request: NextRequest) {
           apiKey: saved.apiKey,
           providerApiKeys: vault,
           savedPresets: presets,
+          hiddenBuiltinPresets: parseHiddenBuiltinPresets(saved.hiddenBuiltinPresets),
           activePresetId: saved.activePresetId,
           model: saved.model,
           fastModel: saved.fastModel,
@@ -333,6 +338,58 @@ export async function POST(request: NextRequest) {
           apiKey: saved.apiKey,
           providerApiKeys: vault,
           savedPresets: presets,
+          hiddenBuiltinPresets: parseHiddenBuiltinPresets(saved.hiddenBuiltinPresets),
+          activePresetId: saved.activePresetId,
+          model: saved.model,
+          fastModel: saved.fastModel,
+          contextWindow: saved.contextWindow,
+          timeoutSeconds: saved.timeoutSeconds,
+          customInstructions: saved.customInstructions,
+          temperature: saved.temperature,
+          debugMode: saved.debugMode,
+        }),
+      );
+    }
+
+    if (action === "hide_builtin_preset" || action === "hide_all_builtin_presets" || action === "restore_builtin_presets") {
+      const existing = await prisma.aiConfig.findUnique({
+        where: { userId: user.id },
+      });
+      const currentHidden = parseHiddenBuiltinPresets(existing?.hiddenBuiltinPresets);
+      let nextHidden: string[] = currentHidden;
+      if (action === "hide_builtin_preset") {
+        const presetId = typeof body.presetId === "string" ? body.presetId : "";
+        if (presetId && !currentHidden.includes(presetId)) {
+          nextHidden = [...currentHidden, presetId];
+        }
+      } else if (action === "hide_all_builtin_presets") {
+        nextHidden = BUILTIN_AI_PRESETS.map((p) => p.id);
+      } else {
+        nextHidden = [];
+      }
+
+      const saved = await prisma.aiConfig.upsert({
+        where: { userId: user.id },
+        create: {
+          userId: user.id,
+          hiddenBuiltinPresets: JSON.stringify(nextHidden),
+        },
+        update: {
+          hiddenBuiltinPresets: JSON.stringify(nextHidden),
+          ...(existing?.activePresetId && nextHidden.includes(existing.activePresetId)
+            ? { activePresetId: null }
+            : {}),
+        },
+      });
+      const vault = parseProviderApiKeys(saved.providerApiKeys);
+      return NextResponse.json(
+        serializeConfigResponse({
+          aiEnabled: saved.aiEnabled,
+          baseUrl: saved.baseUrl,
+          apiKey: saved.apiKey,
+          providerApiKeys: vault,
+          savedPresets: parseSavedPresets(saved.savedPresets),
+          hiddenBuiltinPresets: nextHidden,
           activePresetId: saved.activePresetId,
           model: saved.model,
           fastModel: saved.fastModel,
@@ -408,6 +465,7 @@ export async function POST(request: NextRequest) {
           apiKey: saved.apiKey,
           providerApiKeys: vault,
           savedPresets,
+          hiddenBuiltinPresets: parseHiddenBuiltinPresets(saved.hiddenBuiltinPresets),
           activePresetId: saved.activePresetId,
           model: saved.model,
           fastModel: saved.fastModel,

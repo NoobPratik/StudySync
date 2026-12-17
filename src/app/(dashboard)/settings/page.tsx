@@ -20,6 +20,8 @@ import {
   BookmarkPlus,
   Trash2,
   KeyRound,
+  X,
+  RotateCcw,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { toast } from "sonner";
@@ -133,6 +135,7 @@ export default function SettingsPage() {
     Record<string, { hasKey: boolean; maskedKey: string }>
   >({});
   const [savedPresets, setSavedPresets] = useState<AiPreset[]>([]);
+  const [hiddenBuiltinPresets, setHiddenBuiltinPresets] = useState<string[]>([]);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [newPresetName, setNewPresetName] = useState("");
   const [savingPreset, setSavingPreset] = useState(false);
@@ -211,6 +214,7 @@ export default function SettingsPage() {
         setMaskedApiKey(data.config.maskedApiKey || "");
         setProviderKeyStatus(data.config.providerKeyStatus || {});
         setSavedPresets(data.config.savedPresets || []);
+        setHiddenBuiltinPresets(data.config.hiddenBuiltinPresets || []);
         setActivePresetId(data.config.activePresetId || null);
         setCustomInstructions(data.config.customInstructions || "");
         setTemperature(data.config.temperature ?? 0.4);
@@ -249,6 +253,7 @@ export default function SettingsPage() {
     maskedApiKey?: string;
     providerKeyStatus?: Record<string, { hasKey: boolean; maskedKey: string }>;
     savedPresets?: AiPreset[];
+    hiddenBuiltinPresets?: string[];
     activePresetId?: string | null;
     baseUrl?: string;
     model?: string;
@@ -261,6 +266,7 @@ export default function SettingsPage() {
     setMaskedApiKey(cfgData.maskedApiKey || "");
     if (cfgData.providerKeyStatus) setProviderKeyStatus(cfgData.providerKeyStatus);
     if (cfgData.savedPresets) setSavedPresets(cfgData.savedPresets);
+    if (cfgData.hiddenBuiltinPresets) setHiddenBuiltinPresets(cfgData.hiddenBuiltinPresets);
     if (cfgData.activePresetId !== undefined) {
       setActivePresetId(cfgData.activePresetId || null);
     }
@@ -408,6 +414,32 @@ export default function SettingsPage() {
       toast.success("Preset deleted");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to delete preset");
+    }
+  }
+
+  async function handleBuiltinPresetVisibility(
+    action: "hide_builtin_preset" | "hide_all_builtin_presets" | "restore_builtin_presets",
+    presetId?: string,
+  ) {
+    try {
+      const res = await fetch("/api/ai/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, presetId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update presets");
+      if (json.config) syncConfigFromResponse(json.config);
+      window.dispatchEvent(new CustomEvent("ai-config-updated"));
+      toast.success(
+        action === "restore_builtin_presets"
+          ? "Built-in presets restored"
+          : action === "hide_all_builtin_presets"
+            ? "Hidden all built-in presets — showing saved presets only"
+            : "Built-in preset removed",
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to update presets");
     }
   }
 
@@ -708,33 +740,93 @@ export default function SettingsPage() {
                   >
                     <div className="space-y-3">
                       <div className="space-y-2">
-                        <Label className="text-xs text-muted-foreground">
-                          Quick Provider Presets (keys are remembered per provider)
-                        </Label>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {BUILTIN_AI_PRESETS.map((p) => {
-                            const pk = getProviderKeyFromBaseUrl(p.baseUrl);
-                            const keySaved = Boolean(providerKeyStatus[pk]?.hasKey);
-                            const isActive =
-                              activePresetId === p.id ||
-                              (!activePresetId && baseUrl === p.baseUrl && model === p.model);
-                            return (
-                              <Button
-                                key={p.id}
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <Label className="text-xs text-muted-foreground">
+                            Quick Provider Presets (keys are remembered per provider)
+                          </Label>
+                          <div className="flex items-center gap-2">
+                            {hiddenBuiltinPresets.length > 0 && (
+                              <button
                                 type="button"
-                                size="sm"
-                                variant={isActive ? "default" : "outline"}
-                                className="h-8 text-xs gap-1.5"
-                                onClick={() => applyPresetDraft(p)}
+                                onClick={() =>
+                                  handleBuiltinPresetVisibility("restore_builtin_presets")
+                                }
+                                className="text-[11px] text-accent hover:text-primary inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <span>{p.name}</span>
-                                {keySaved && (
-                                  <KeyRound className="h-3 w-3 text-emerald-400" />
-                                )}
-                              </Button>
-                            );
-                          })}
+                                <RotateCcw className="h-3 w-3" />
+                                Restore built-ins ({hiddenBuiltinPresets.length})
+                              </button>
+                            )}
+                            {BUILTIN_AI_PRESETS.some(
+                              (p) => !hiddenBuiltinPresets.includes(p.id),
+                            ) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleBuiltinPresetVisibility("hide_all_builtin_presets")
+                                }
+                                className="text-[11px] text-muted-foreground hover:text-rose-400 cursor-pointer"
+                              >
+                                Remove all built-ins
+                              </button>
+                            )}
+                          </div>
                         </div>
+
+                        {BUILTIN_AI_PRESETS.some(
+                          (p) => !hiddenBuiltinPresets.includes(p.id),
+                        ) ? (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {BUILTIN_AI_PRESETS.filter(
+                              (p) => !hiddenBuiltinPresets.includes(p.id),
+                            ).map((p) => {
+                              const pk = getProviderKeyFromBaseUrl(p.baseUrl);
+                              const keySaved = Boolean(providerKeyStatus[pk]?.hasKey);
+                              const isActive =
+                                activePresetId === p.id ||
+                                (!activePresetId && baseUrl === p.baseUrl && model === p.model);
+                              return (
+                                <div
+                                  key={p.id}
+                                  className={cn(
+                                    "inline-flex items-center rounded-lg border text-xs transition-colors overflow-hidden",
+                                    isActive
+                                      ? "border-primary bg-primary/20 text-foreground"
+                                      : "border-glass-border bg-black/20 text-muted-foreground hover:text-foreground",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => applyPresetDraft(p)}
+                                    className="px-2.5 py-1.5 inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <span>{p.name}</span>
+                                    {keySaved && (
+                                      <KeyRound className="h-3 w-3 text-emerald-400" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleBuiltinPresetVisibility(
+                                        "hide_builtin_preset",
+                                        p.id,
+                                      )
+                                    }
+                                    className="px-1.5 py-1.5 border-l border-white/[0.08] text-muted-foreground hover:text-rose-400 cursor-pointer"
+                                    title="Remove built-in preset"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-muted-foreground italic">
+                            Built-in presets hidden — showing only your saved presets below.
+                          </p>
+                        )}
                       </div>
 
                       <div className="rounded-xl border border-glass-border bg-white/[0.02] p-3.5 space-y-2.5">

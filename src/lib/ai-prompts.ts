@@ -58,7 +58,7 @@ export const AI_PROMPTS = {
     think?: boolean;
   }): AiFeatureRequestPayload {
     const emptyExcerptFallback = params.hasUploadedNotes
-      ? `(No pre-sliced excerpt matched automatically — use search_notes / read_note_pages on the uploaded documents listed above to inspect "${params.topicName}" before answering.)`
+      ? `(TOOL-FIRST MODE: Course PDFs are NOT pre-dumped here to save tokens. Call read_note_pages${params.pageHint ? ` starting at ${params.pageHint}` : ""} or search_notes on the uploaded documents listed above to inspect "${params.topicName}" before answering.)`
       : `(No PDFs/notes have been uploaded for ${params.subjectName} yet. State briefly in 1 sentence that no course notes are uploaded yet, then teach "${params.topicName}" thoroughly from the university syllabus.)`;
 
     const historyBlock = params.regenerateHint && params.history?.length
@@ -133,7 +133,7 @@ ${params.materialExcerpts || emptyExcerptFallback}${params.attachmentsBlock || "
     think?: boolean;
   }): AiFeatureRequestPayload {
     const emptyFallback = params.hasUploadedNotes
-      ? `(No pre-sliced excerpt attached — call search_notes / read_note_pages on the uploaded documents to inspect "${params.topicName}" before writing questions.)`
+      ? `(TOOL-FIRST MODE: Course PDFs are NOT pre-dumped here to save tokens. Call search_notes / read_note_pages on the uploaded documents above to inspect "${params.topicName}" before writing questions.)`
       : `(No course notes uploaded yet — frame syllabus-level questions on "${params.topicName}".)`;
 
     return {
@@ -175,16 +175,18 @@ ${params.materialExcerpts || emptyFallback}${params.attachmentsBlock || ""}`,
     subjectName: string;
     moduleName: string;
     topicName: string;
+    pageHint?: string | null;
     materialExcerpts: string;
     notesInventory?: string;
     hasUploadedNotes?: boolean;
+    pyqArchetypesBlock?: string;
     customInstructions?: string | null;
     attachmentsBlock?: string;
     history: ChatMessageInput[];
     think?: boolean;
   }): AiFeatureRequestPayload {
     const emptyFallback = params.hasUploadedNotes
-      ? `(No pre-sliced excerpt attached — use search_notes / read_note_pages on the uploaded documents to inspect "${params.topicName}" first.)`
+      ? `(TOOL-FIRST MODE: Course PDFs are NOT pre-dumped here to save tokens. Call read_note_pages${params.pageHint ? ` (start with ${params.pageHint})` : ""} or search_notes on the uploaded documents above to inspect "${params.topicName}" first.)`
       : `(No course notes uploaded yet — frame standard university exam questions on "${params.topicName}".)`;
 
     return {
@@ -203,20 +205,24 @@ ${params.materialExcerpts || emptyFallback}${params.attachmentsBlock || ""}`,
 RULES:
 - If the excerpt below is missing/incomplete and uploaded documents exist, inspect them with \`search_notes\` / \`read_note_pages\` first.
 - Check conversation history to avoid repeating identical questions already generated in this chat.
-- Provide 4 exam-worthy mock questions clearly numbered **Q1.**–**Q4.**: 2 Short Questions (2 marks each) and 2 Long/Analytical/Numerical Questions (5–8 marks each), grounded in the syllabus, notes, and attached context.
-- Include a concise **Answer Key / Marking Points** section at the bottom with exact formulas/steps/code.
+- ADAPT TO PYQ EXAM STYLE: If PYQ Question Archetypes are provided below, strictly mirror their cognitive style and problem format (e.g., if the PYQs ask students to solve/compute/factorize/diagonalize/prove, generate real problem-solving questions with concrete numbers/matrices/data — DO NOT ask generic "What is X method?" theory questions when the exam tests solving!).
+- Provide 4 exam-worthy mock questions clearly numbered **Q1.**–**Q4.** (e.g., 2 Short/Quick problems of 2–3 marks each and 2 Long/Multi-part problems of 5–8 marks each), grounded in the syllabus, notes, and PYQ pattern.
+- STRICT QUESTION-THEN-ANSWER FORMAT: Immediately after EACH question, write its complete **Answer / Step-by-Step Solution** (with exact formulas, intermediate steps, final result, and brief marking points) BEFORE moving to the next question:
+  - **Q1.** ... → **Solution (Q1):** ...
+  - **Q2.** ... → **Solution (Q2):** ...
+  NEVER group all questions together first and put all answers at the bottom.
 - Zero emojis, clean Markdown + LaTeX ($...$, $$...$$). Keep internal thinking concise.
 
 === UPLOADED COURSE DOCUMENTS ===
 ${params.notesInventory || "(None uploaded yet.)"}
-
+${params.pyqArchetypesBlock ? `\n=== PYQ EXAM PATTERN ARCHETYPES FOR THIS TOPIC/SUBJECT ===\n${params.pyqArchetypesBlock}\n` : ""}
 === COURSE MATERIAL ===
 ${params.materialExcerpts || emptyFallback}${params.attachmentsBlock || ""}`,
         },
         ...params.history,
         {
           role: "user",
-          content: `Give me multiple exam-style mock questions with solutions on "${params.topicName}".`,
+          content: `Give me exam-style mock questions with inline step-by-step solutions (question followed immediately by its answer) on "${params.topicName}".`,
         },
       ],
     };
@@ -241,7 +247,7 @@ ${params.materialExcerpts || emptyFallback}${params.attachmentsBlock || ""}`,
     think?: boolean;
   }): AiFeatureRequestPayload {
     const emptyFallback = params.hasUploadedNotes
-      ? "(No pre-sliced excerpt matched this message directly — call list_subject_notes / search_notes / read_note_pages ONLY if you need course material that isn't already in our conversation history.)"
+      ? "(TOOL-FIRST MODE: Course PDFs are NOT pre-dumped here to save tokens — call list_subject_notes / search_notes / read_note_pages ONLY if you need course material that isn't already in our conversation history.)"
       : "(No course PDFs/notes have been uploaded for this subject yet.)";
 
     return {
@@ -828,17 +834,22 @@ Return STRICT JSON ONLY:
     focusInstructions?: string;
     samplePaperTitle?: string | null;
     samplePaperText?: string | null;
+    archetypesSummary?: string | null;
     maxSampleChars?: number;
     syllabusSummary: string;
     notesSummary: string;
   }): AiFeatureRequestPayload {
-    const sampleCap = params.maxSampleChars ?? 5500;
+    const sampleCap = params.maxSampleChars ?? 3200;
     const pyqBlock = params.samplePaperTitle
-      ? `=== PREVIOUS YEAR / SAMPLE QUESTION PAPER (${params.samplePaperTitle}) ===
-Study its EXACT structure, section breakdown (e.g., Part A short/MCQs vs Part B long derivations/coding), mark weights, choice style ("OR"), and phrasing difficulty. Generate ORIGINAL new questions that strictly mimic this pattern:
+      ? `=== PREVIOUS YEAR / SAMPLE PAPER STRUCTURE (${params.samplePaperTitle}) ===
+Study its section layout, mark weights, choice style, and problem-solving style. Generate ORIGINAL new questions that strictly mimic this pattern:
 ${(params.samplePaperText || "").slice(0, sampleCap)}`
       : `=== EXAM FORMAT ===
-No sample paper uploaded — generate a realistic university exam paper totaling ${params.totalMarks} marks split into Section A (short conceptual questions) and Section B (long analytical, numerical, derivation, or coding problems).`;
+No single PYQ template selected — generate a realistic university exam paper totaling ${params.totalMarks} marks split into Section A (short problems/conceptual) and Section B (long analytical, numerical, derivation, or coding problems).`;
+
+    const archetypesBlock = params.archetypesSummary
+      ? `\n=== EXTRACTED PYQ QUESTION ARCHETYPES & STYLE PROFILE ===\nMatch these exact question styles and cognitive tasks (e.g. if archetypes are NUMERICAL / SOLVING, generate computational problems with concrete values to solve, NOT generic theory definitions!):\n${params.archetypesSummary}\n`
+      : "";
 
     const moduleRule = params.selectedModuleName
       ? `\n- STRICT MODULE SCOPE: Draw ALL questions strictly from "${params.selectedModuleName}".`
@@ -851,18 +862,19 @@ No sample paper uploaded — generate a realistic university exam paper totaling
       temperature: 0.3,
       presencePenalty: 0.25,
       repeatPenalty: 1.06,
-      maxTokens: 3600,
+      maxTokens: 4000,
       messages: [
         {
           role: "system",
           content: `You are a university exam setter for "${params.subjectName}".
 Create an authentic, brand-new Mock Question Paper with a complete Model Answer Key and Marking Scheme.
 Rules:
-- Match the PYQ / Sample Paper structure, section layout, mark distribution, and difficulty level if a sample paper is provided.
-- Draw questions strictly from the student's uploaded syllabus & lecture notes below.${moduleRule}
-- Do NOT copy PYQ questions verbatim — create fresh variations and new numericals/problems in the same exam style.
+- Match the PYQ / Sample Paper structure, section layout, mark distribution, and problem-solving style (if PYQ archetypes are numerical/solving problems, write concrete computational problems with fresh numbers/matrices, NOT "what is X?" theory questions).
+- Draw questions strictly from the student's uploaded syllabus, PYQ archetypes, and lecture notes below.${moduleRule}
+- Do NOT copy PYQ numbers verbatim — create fresh variations and new numericals/problems in the same exam style.
 - Ensure question marks across sections sum cleanly to ${params.totalMarks} marks.
 - Use LaTeX ($...$, $$...$$) for equations and fenced code blocks for code. NEVER use emojis.
+- CRITICAL OUTPUT FORMAT: Return STRICT valid JSON ONLY (do NOT output a Markdown document outside JSON). Escape backslashes inside JSON strings properly (e.g., "\\\\frac{1}{2}", "\\\\begin{bmatrix}").
 
 Return STRICT JSON ONLY:
 {
@@ -896,12 +908,147 @@ Target Duration: ${params.durationMinutes} minutes
 ${params.focusInstructions ? `Extra Focus Instructions: ${params.focusInstructions}` : ""}
 
 ${pyqBlock}
-
+${archetypesBlock}
 === SUBJECT SYLLABUS ===
 ${params.syllabusSummary || "Not specified"}
 
 === UPLOADED LECTURE NOTES ===
 ${params.notesSummary || "None"}`,
+        },
+      ],
+    };
+  },
+
+  // ─── 13. PYQ Question Archetype Extractor (/practice) ──────────────────────
+  extractQuestionArchetypes(params: {
+    subjectName: string;
+    paperTitle: string;
+    chunkIndex: number;
+    totalChunks: number;
+    moduleNames: string[];
+    existingArchetypesSummary: string;
+    paperChunk: string;
+  }): AiFeatureRequestPayload {
+    return {
+      tier: "fast",
+      think: false,
+      jsonMode: true,
+      temperature: 0.15,
+      maxTokens: 2800,
+      messages: [
+        {
+          role: "system",
+          content: `You are an expert exam-pattern analyst for "${params.subjectName}".
+Given a chunk of a university sample / previous-year question paper (${params.paperTitle}, chunk ${params.chunkIndex + 1}/${params.totalChunks}), identify EVERY distinct Question Archetype (question type / problem pattern), deduplicating repeated sub-parts or similar questions with different values!
+
+For example:
+- If Q1.12 has (a), (b), (c) and Q1.13 all ask to factorize a matrix into A = LU and solve a system, that is ONE archetype ("Solve linear system via LU Decomposition") with occurrenceCount: 4 (NOT 4 separate archetypes!).
+- If Q1.6 has (a), (b), (c) asking to test consistency and solve using Gauss elimination, that is ONE archetype ("Test consistency & solve linear system via Gauss elimination") with occurrenceCount: 3.
+
+Classify each archetype's "questionStyle" accurately:
+- "NUMERICAL": Compute, solve, factorize, reduce, diagonalize, evaluate probability/expectation/regression with numbers/matrices/data.
+- "DERIVATION": Prove, verify, show that, derive a theorem or formula.
+- "APPLICATION": Word problem / engineering scenario modeled mathematically and solved.
+- "CONCEPTUAL": Classify, distinguish, define, explain why/implications.
+- "CODING": Write, trace, or analyze code/algorithms.
+
+Available Modules in "${params.subjectName}":
+${params.moduleNames.length > 0 ? params.moduleNames.map((m, i) => `${i + 1}. ${m}`).join("\n") : "(No modules defined yet)"}
+
+EXISTING ARCHETYPES ALREADY EXTRACTED (reuse their index instead of creating a duplicate if a question is the same pattern with different numbers!):
+${params.existingArchetypesSummary || "None yet."}
+
+Return STRICT JSON ONLY (escape LaTeX backslashes as \\\\):
+{
+  "matchedExisting": [
+    { "index": 0, "additionalOccurrences": 2 }
+  ],
+  "newArchetypes": [
+    {
+      "title": "Concise 4-9 word question type name (e.g. Solve linear system using LU Decomposition)",
+      "topicTags": ["LU Decomposition", "Linear Systems"],
+      "moduleName": "Exact matching module name from list above or null",
+      "questionStyle": "NUMERICAL",
+      "cognitiveAction": "Factorize coefficient matrix A into L (unit diagonal) and U, then solve AX = B",
+      "templateStructure": "Given a 3x3 linear system (3 equations), factorize A = LU with unit diagonal in L and solve for unknowns.",
+      "examplePrompt": "One clean representative question from the paper (use LaTeX $...$ if math)",
+      "typicalMarks": 6,
+      "occurrenceCount": 3
+    }
+  ]
+}`,
+        },
+        {
+          role: "user",
+          content: params.paperChunk,
+        },
+      ],
+    };
+  },
+
+  // ─── 14. Archetype Variation Practice Generator (/practice) ────────────────
+  generateArchetypePractice(params: {
+    subjectName: string;
+    archetypes: Array<{
+      title: string;
+      questionStyle: string;
+      cognitiveAction: string;
+      templateStructure: string;
+      examplePrompt: string;
+      typicalMarks: number;
+    }>;
+    count: number;
+    difficulty: "SAME" | "HARDER";
+  }): AiFeatureRequestPayload {
+    const diffDirective =
+      params.difficulty === "HARDER"
+        ? "Make the new problems slightly more challenging (e.g. edge cases, parameters, or extra step) while preserving the exact core question type."
+        : "Keep the exact same university exam difficulty level and mark weight, using completely fresh numbers, matrices, datasets, or scenarios.";
+
+    return {
+      tier: "primary",
+      think: false,
+      jsonMode: true,
+      temperature: 0.4,
+      presencePenalty: 0.25,
+      repeatPenalty: 1.06,
+      maxTokens: 3800,
+      messages: [
+        {
+          role: "system",
+          content: `You are a university exam coach for "${params.subjectName}".
+Generate ${params.count} ORIGINAL practice problems that match the EXACT question archetype(s) provided below — using brand-new numerical values, matrices, polynomials, probabilities, or scenarios (NEVER copy the example values verbatim!).
+
+RULES:
+- ${diffDirective}
+- Pick clean, realistic numbers whose intermediate steps and final answers work out cleanly (avoid ugly random decimals unless appropriate like probability/regression).
+- Every generated question MUST require the student to actually execute the exact same solving/proof/coding task as the archetype (do NOT turn a solving archetype into a "what is X?" theory question!).
+- Provide a complete, crystal-clear step-by-step "solution" for EVERY question so the student can verify every step.
+- Format equations cleanly in LaTeX ($...$ inline, $$...$$ display).
+- CRITICAL JSON RULE: Escape all backslashes inside JSON strings (e.g., "\\\\frac", "\\\\begin{bmatrix}", "\\\\lambda").
+
+Return STRICT JSON ONLY:
+{
+  "title": "Practice Set Title",
+  "questions": [
+    {
+      "number": "1",
+      "archetypeTitle": "Name of the archetype this practices",
+      "question": "Full self-contained problem statement with new values",
+      "marks": 6,
+      "solution": "Complete step-by-step worked solution ending with the final answer"
+    }
+  ]
+}`,
+        },
+        {
+          role: "user",
+          content: `Subject: ${params.subjectName}\nGenerate ${params.count} practice problems across these question archetype(s):\n\n${params.archetypes
+            .map(
+              (a, i) =>
+                `[Archetype ${i + 1}] ${a.title} (${a.questionStyle}, ~${a.typicalMarks} marks)\n- Action: ${a.cognitiveAction}\n- Pattern: ${a.templateStructure}\n- Representative PYQ Example: ${a.examplePrompt}`,
+            )
+            .join("\n\n")}`,
         },
       ],
     };

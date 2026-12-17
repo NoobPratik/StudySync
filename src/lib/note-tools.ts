@@ -2,6 +2,7 @@ import "server-only";
 import { prisma } from "./prisma";
 import { ensureActiveTerm } from "./terms";
 import { ensureNoteText } from "./ai";
+import { cleanExtractedDocumentText } from "./text-sanitize";
 
 export interface AiToolDefinition {
   type: "function";
@@ -165,10 +166,7 @@ function countPageMarkers(text: string | null): number | null {
 }
 
 function cleanSnippetWhitespace(text: string): string {
-  return text
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return cleanExtractedDocumentText(text);
 }
 
 function splitPagesOrBlocks(
@@ -255,7 +253,8 @@ export function createNoteToolExecutor(options: {
 
   const resolveNoteText = async (item: CachedNote): Promise<string> => {
     if (item.resolvedText !== null) return item.resolvedText;
-    const text = (await ensureNoteText(item)) || "";
+    const raw = (await ensureNoteText(item)) || "";
+    const text = raw ? cleanExtractedDocumentText(raw) : "";
     item.resolvedText = text;
     if (!item.pageCount && text) {
       item.pageCount = countPageMarkers(text);
