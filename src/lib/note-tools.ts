@@ -3,6 +3,7 @@ import { prisma } from "./prisma";
 import { ensureActiveTerm } from "./terms";
 import { ensureNoteText } from "./ai";
 import { cleanExtractedDocumentText } from "./text-sanitize";
+import { executeMathCompute } from "./math-compute";
 
 export interface AiToolDefinition {
   type: "function";
@@ -32,6 +33,42 @@ export interface OpenedNoteRef {
   fileName: string;
   subjectName: string | null;
 }
+
+export const MATH_COMPUTE_TOOL: AiToolDefinition = {
+  type: "function",
+  function: {
+    name: "math_compute",
+    description:
+      "Exact rational (fraction) matrix & arithmetic calculator. Use this to compute or verify matrix inverse, RREF, determinant, matrix multiplication (e.g. A * A^-1 == I), linear system solve, LU decomposition, or scalar arithmetic without rounding/sign errors.",
+    parameters: {
+      type: "object",
+      properties: {
+        operation: {
+          type: "string",
+          enum: ["inverse", "rref", "det", "multiply", "solve", "lu", "eval"],
+          description: "Exact operation to run.",
+        },
+        matrixA: {
+          type: "array",
+          description:
+            "2D array of numbers or fraction strings (e.g. [[1,1,3],[1,3,-3],[-2,-4,-4]] or [['3','1','3/2']]). Required for all matrix operations.",
+          items: { type: "array", items: {} },
+        },
+        matrixB: {
+          type: "array",
+          description:
+            "Second 2D array (for 'multiply' or column vector [[b1],[b2],...] for 'solve').",
+          items: { type: "array", items: {} },
+        },
+        expression: {
+          type: "string",
+          description: "Scalar arithmetic expression for 'eval', e.g. '3/2 - 6*(-1/4)'.",
+        },
+      },
+      required: ["operation"],
+    },
+  },
+};
 
 export const NOTE_READER_TOOLS: AiToolDefinition[] = [
   {
@@ -298,6 +335,26 @@ export function createNoteToolExecutor(options: {
       }
     } else if (rawArgs && typeof rawArgs === "object") {
       args = rawArgs;
+    }
+
+    if (name === "math_compute") {
+      try {
+        const result = executeMathCompute(args);
+        const summary = `math_compute(${String(args.operation || "")}) -> verified`;
+        options.onProgress?.(`[Tool] ${summary}`);
+        return {
+          summary,
+          resultJson: JSON.stringify(result),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Math computation error";
+        const summary = `math_compute(${String(args.operation || "")}) -> error: ${msg}`;
+        options.onProgress?.(`[Tool] ${summary}`);
+        return {
+          summary,
+          resultJson: JSON.stringify({ error: msg }),
+        };
+      }
     }
 
     const catalog = await getCatalog();

@@ -17,7 +17,7 @@ import {
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 import { ensureActiveTerm } from "@/lib/terms";
 import { formatSearchResultsForPrompt, searchWebTool } from "@/lib/web-search";
-import { createNoteToolExecutor, NOTE_READER_TOOLS } from "@/lib/note-tools";
+import { createNoteToolExecutor, MATH_COMPUTE_TOOL, NOTE_READER_TOOLS } from "@/lib/note-tools";
 import { cleanExtractedDocumentText } from "@/lib/text-sanitize";
 
 const THREAD_INCLUDE = {
@@ -637,30 +637,32 @@ export async function POST(request: NextRequest) {
                 : undefined,
             });
 
-            const noteTools = hasUploadedNotes
-              ? createNoteToolExecutor({
-                userId,
-                termId: studyCtx.termId,
-                subjectId: studyCtx.subject?.id || null,
-                initialOpenedNotes: studyCtx.openedNotes,
-                onProgress: (line) => sendEvent("thinking", { text: `${line}\n` }),
-              })
-              : null;
+            const tutorToolsList = hasUploadedNotes
+              ? [...NOTE_READER_TOOLS, MATH_COMPUTE_TOOL]
+              : [MATH_COMPUTE_TOOL];
+
+            const noteTools = createNoteToolExecutor({
+              userId,
+              termId: studyCtx.termId,
+              subjectId: studyCtx.subject?.id || null,
+              initialOpenedNotes: studyCtx.openedNotes,
+              onProgress: (line) => sendEvent("thinking", { text: `${line}\n` }),
+            });
 
             const { content: reply, model } = await callAiChatStream({
               userId,
               logFeature: `chat_${action}`,
               signal: request.signal,
               ...aiRequest,
-              tools: noteTools ? NOTE_READER_TOOLS : undefined,
-              onToolCall: noteTools ? noteTools.execute : undefined,
-              onToolsUnsupported: noteTools ? buildToolFallbackMessages : undefined,
+              tools: tutorToolsList,
+              onToolCall: noteTools.execute,
+              onToolsUnsupported: hasUploadedNotes ? buildToolFallbackMessages : undefined,
               maxToolRounds: 5,
               onThinking: (text) => sendEvent("thinking", { text }),
               onToken: (text) => sendEvent("token", { text }),
             });
 
-            const finalOpenedNotes = noteTools
+            const finalOpenedNotes = hasUploadedNotes
               ? noteTools.getOpenedNotes()
               : studyCtx.openedNotes;
 
@@ -733,26 +735,28 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const syncNoteTools = hasUploadedNotes
-      ? createNoteToolExecutor({
-        userId: user.id,
-        termId: studyCtx.termId,
-        subjectId: studyCtx.subject?.id || null,
-        initialOpenedNotes: studyCtx.openedNotes,
-      })
-      : null;
+    const syncTutorToolsList = hasUploadedNotes
+      ? [...NOTE_READER_TOOLS, MATH_COMPUTE_TOOL]
+      : [MATH_COMPUTE_TOOL];
+
+    const syncNoteTools = createNoteToolExecutor({
+      userId: user.id,
+      termId: studyCtx.termId,
+      subjectId: studyCtx.subject?.id || null,
+      initialOpenedNotes: studyCtx.openedNotes,
+    });
 
     const { content: reply, model } = await callAiChat({
       userId: user.id,
       logFeature: `chat_${action}`,
       ...aiRequest,
-      tools: syncNoteTools ? NOTE_READER_TOOLS : undefined,
-      onToolCall: syncNoteTools ? syncNoteTools.execute : undefined,
-      onToolsUnsupported: syncNoteTools ? buildToolFallbackMessages : undefined,
+      tools: syncTutorToolsList,
+      onToolCall: syncNoteTools.execute,
+      onToolsUnsupported: hasUploadedNotes ? buildToolFallbackMessages : undefined,
       maxToolRounds: 5,
     });
 
-    const finalOpenedNotes = syncNoteTools
+    const finalOpenedNotes = hasUploadedNotes
       ? syncNoteTools.getOpenedNotes()
       : studyCtx.openedNotes;
 
