@@ -25,6 +25,7 @@ model User {
   deadlines        Deadline[]
   subjects         Subject[]
   notes            Note[]
+  noteChunks       NoteChunk[]
   pomodoroSessions PomodoroSession[]
   chatThreads      ChatThread[]
   todos            TodoItem[]
@@ -433,6 +434,26 @@ model Note {
   user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   term    AcademicTerm? @relation(fields: [termId], references: [id], onDelete: Cascade)
   subject Subject?      @relation(fields: [subjectId], references: [id])
+  chunks  NoteChunk[]
+}
+
+model NoteChunk {
+  id             String   @id @default(cuid())
+  noteId         String
+  userId         String
+  pageNumber     Int?
+  chunkIndex     Int
+  content        String
+  embeddingJson  String?
+  embeddingModel String?
+  tokenCount     Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, noteId])
+  @@index([noteId, chunkIndex])
 }
 
 // ─── Pomodoro Sessions ──────────────────────────────────────────────────────

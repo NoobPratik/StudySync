@@ -6,6 +6,7 @@ import { getApiUser } from "@/lib/session";
 import { extractTextFromBuffer } from "@/lib/document-parser";
 import { stripNulBytes, stripNulBytesOrNull } from "@/lib/text-sanitize";
 import { ensureActiveTerm } from "@/lib/terms";
+import { indexNoteChunks } from "@/lib/vector-search";
 
 const UPLOAD_ROOT = path.resolve(
   process.cwd(),
@@ -173,6 +174,14 @@ export async function POST(request: NextRequest) {
         },
       },
     });
+
+    if (extractedText) {
+      void indexNoteChunks(note.id, { userId: user.id, force: true }).catch(
+        (indexErr) => {
+          console.error("Background note chunk indexing error:", indexErr);
+        },
+      );
+    }
 
     return NextResponse.json(
       { note, hasExtractedText: Boolean(extractedText) },
