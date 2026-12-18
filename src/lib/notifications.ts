@@ -137,14 +137,18 @@ function formatDurationLabel(mins: number): string {
   return hrs === 1 ? "1 hour" : `${hrs} hours`;
 }
 
-export async function dispatchUpcomingReminders(nowInput?: Date): Promise<{
-  checkedUsers: number;
-  notificationsSent: number;
-}> {
-  const now = nowInput || new Date();
+export interface DueUserReminder {
+  dedupKey: string;
+  payload: PushPayload;
+}
 
-  const usersWithSubs = await prisma.user.findMany({
-    where: { pushSubscriptions: { some: {} } },
+export async function collectDueUserReminders(
+  userId: string,
+  nowInput?: Date,
+): Promise<DueUserReminder[]> {
+  const now = nowInput || new Date();
+  const u = await prisma.user.findUnique({
+    where: { id: userId },
     select: {
       id: true,
       notificationPref: true,
@@ -159,80 +163,99 @@ export async function dispatchUpcomingReminders(nowInput?: Date): Promise<{
     },
   });
 
-  let notificationsSent = 0;
+  if (!u) return [];
+  const enabled = u.notificationPref?.enabled ?? true;
+  if (!enabled) return [];
 
-  for (const u of usersWithSubs) {
-    const enabled = u.notificationPref?.enabled ?? true;
-    if (!enabled) continue;
+  const classLeadMinutes = Math.max(
+    1,
+    Math.min(180, u.notificationPref?.classLeadMinutes ?? 5),
+  );
+  const deadlineLeadHours = Math.max(
+    1,
+    Math.min(168, u.notificationPref?.deadlineLeadHours ?? 24),
+  );
 
-    const classLeadMinutes = Math.max(
-      1,
-      Math.min(180, u.notificationPref?.classLeadMinutes ?? 5),
+  const due: DueUserReminder[] = [];
+
+  if (u.calendarEvents.length > 0) {
+    const tz = resolveTimeZone();
+    const windowStart = now;
+    const windowEnd = new Date(
+      now.getTime() + classLeadMinutes * 60 * 1000 + 59_000,
     );
-    const deadlineLeadHours = Math.max(
-      1,
-      Math.min(168, u.notificationPref?.deadlineLeadHours ?? 24),
+    const { start: dayBegin } = getZonedDayBounds(now, tz);
+    const dayFinish = new Date(windowEnd.getTime() + 24 * 60 * 60 * 1000);
+    const expanded = expandCalendarEvents(
+      u.calendarEvents,
+      dayBegin,
+      dayFinish,
+      tz,
     );
 
-    // 1. Check upcoming calendar lectures/exams starting within classLeadMinutes
-    if (u.calendarEvents.length > 0) {
-      const tz = resolveTimeZone();
-      const windowStart = now;
-      const windowEnd = new Date(
-        now.getTime() + classLeadMinutes * 60 * 1000 + 59_000,
+    for (const ev of expanded) {
+      if (ev.allDay) continue;
+      const startAt = new Date(ev.startAt);
+      if (startAt <= windowStart || startAt > windowEnd) continue;
+
+      const minsLeft = Math.max(
+        1,
+        Math.round((startAt.getTime() - now.getTime()) / 60000),
       );
-      const { start: dayBegin } = getZonedDayBounds(now, tz);
-      const dayFinish = new Date(windowEnd.getTime() + 24 * 60 * 60 * 1000);
-      const expanded = expandCalendarEvents(
-        u.calendarEvents,
-        dayBegin,
-        dayFinish,
-        tz,
-      );
-
-      for (const ev of expanded) {
-        if (ev.allDay) continue;
-        const startAt = new Date(ev.startAt);
-        if (startAt <= windowStart || startAt > windowEnd) continue;
-
-        const dedupKey = `ev:${u.id}:${ev.occurrenceId}:${classLeadMinutes}`;
-        const claimed = await claimNotificationOnce(u.id, dedupKey);
-        if (!claimed) continue;
-
-        const minsLeft = Math.max(
-          1,
-          Math.round((startAt.getTime() - now.getTime()) / 60000),
-        );
-        const res = await sendPushToUser(u.id, {
+      due.push({
+        dedupKey: `ev:${u.id}:${ev.occurrenceId}:${classLeadMinutes}`,
+        payload: {
           title: `${ev.eventType === "LAB" ? "Lab" : ev.eventType === "EXAM" ? "Exam" : "Class"} in ${formatDurationLabel(minsLeft)}: ${ev.title}`,
           body: `${startAt.toLocaleTimeString("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit" })}${ev.location ? ` • Room ${ev.location}` : ""}`,
           url: "/calendar",
           tag: `class-${ev.occurrenceId}`,
-        });
-        if (res.sent > 0) notificationsSent += res.sent;
-      }
+        },
+      });
     }
+  }
 
-    // 2. Check pending deadlines due within deadlineLeadHours
-    const dlCutoff = new Date(now.getTime() + deadlineLeadHours * 3600 * 1000);
-    for (const dl of u.deadlines) {
-      if (dl.dueAt <= now || dl.dueAt > dlCutoff) continue;
+  const dlCutoff = new Date(now.getTime() + deadlineLeadHours * 3600 * 1000);
+  for (const dl of u.deadlines) {
+    if (dl.dueAt <= now || dl.dueAt > dlCutoff) continue;
 
-      const dedupKey = `dl:${u.id}:${dl.id}:${deadlineLeadHours}`;
-      const claimed = await claimNotificationOnce(u.id, dedupKey);
-      if (!claimed) continue;
-
-      const hrsLeft = Math.max(
-        1,
-        Math.round((dl.dueAt.getTime() - now.getTime()) / 3600000),
-      );
-      const subjLabel = dl.subject?.code || dl.subject?.name;
-      const res = await sendPushToUser(u.id, {
+    const hrsLeft = Math.max(
+      1,
+      Math.round((dl.dueAt.getTime() - now.getTime()) / 3600000),
+    );
+    const subjLabel = dl.subject?.code || dl.subject?.name;
+    due.push({
+      dedupKey: `dl:${u.id}:${dl.id}:${deadlineLeadHours}`,
+      payload: {
         title: `Upcoming ${dl.deadlineType.replace("_", " ")}: ${dl.title}`,
         body: `Due in ~${hrsLeft}h${subjLabel ? ` • ${subjLabel}` : ""}`,
         url: "/deadlines",
         tag: `dl-${dl.id}`,
-      });
+      },
+    });
+  }
+
+  return due;
+}
+
+export async function dispatchUpcomingReminders(nowInput?: Date): Promise<{
+  checkedUsers: number;
+  notificationsSent: number;
+}> {
+  const now = nowInput || new Date();
+
+  const usersWithSubs = await prisma.user.findMany({
+    where: { pushSubscriptions: { some: {} } },
+    select: { id: true },
+  });
+
+  let notificationsSent = 0;
+
+  for (const u of usersWithSubs) {
+    const dueItems = await collectDueUserReminders(u.id, now);
+    for (const item of dueItems) {
+      const claimed = await claimNotificationOnce(u.id, item.dedupKey);
+      if (!claimed) continue;
+      const res = await sendPushToUser(u.id, item.payload);
       if (res.sent > 0) notificationsSent += res.sent;
     }
   }

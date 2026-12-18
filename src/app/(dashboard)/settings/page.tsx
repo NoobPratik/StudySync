@@ -57,6 +57,7 @@ import {
   resolveModelProfile,
   type ModelMetadata,
 } from "@/lib/model-capabilities";
+import { showDesktopNotification } from "@/components/pwa-registrar";
 import { cn } from "@/lib/utils";
 
 const CONTEXT_WINDOW_PRESETS = [
@@ -196,6 +197,9 @@ export default function SettingsPage() {
   const [savingNotifs, setSavingNotifs] = useState(false);
   const [testingPush, setTestingPush] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [notifPerm, setNotifPerm] = useState<string>("default");
+  const [localFallbackActive, setLocalFallbackActive] = useState(false);
+  const [pushDiagnostic, setPushDiagnostic] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -204,6 +208,12 @@ export default function SettingsPage() {
       if (typeof window !== "undefined") {
         setIsHttpsOrigin(window.location.protocol === "https:");
         setPageOrigin(window.location.origin);
+        if ("Notification" in window) {
+          setNotifPerm(Notification.permission);
+        }
+        setLocalFallbackActive(
+          localStorage.getItem("studysync_local_notifs") === "1",
+        );
         const sp = new URLSearchParams(window.location.search);
         const sec = sp.get("section");
         if (
@@ -624,25 +634,64 @@ export default function SettingsPage() {
   }
 
   async function handleEnablePushOnDevice() {
-    if (
-      typeof window === "undefined" ||
-      !("serviceWorker" in navigator) ||
-      !("PushManager" in window)
-    ) {
-      toast.error(
-        "Web Push requires a modern browser (or iOS Safari after Add to Home Screen).",
-      );
+    if (typeof window === "undefined") return;
+
+    if (!window.isSecureContext) {
+      const msg =
+        "Notifications require HTTPS or localhost. Open StudySync over HTTPS to enable push.";
+      setPushDiagnostic(msg);
+      toast.error(msg);
+      return;
+    }
+
+    if (!("Notification" in window)) {
+      const msg = "This browser does not expose the Web Notification API.";
+      setPushDiagnostic(msg);
+      toast.error(msg);
       return;
     }
 
     setSavingNotifs(true);
+    setPushDiagnostic(null);
     try {
       const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
       if (perm !== "granted") {
-        toast.error("Browser notification permission was denied.");
+        const msg =
+          perm === "denied"
+            ? "Notification permission is blocked for this site. Allow notifications in your browser's site settings (lock icon in address bar) and retry."
+            : "Notification permission prompt was dismissed.";
+        setPushDiagnostic(msg);
+        toast.error(msg);
         return;
       }
-      const reg = await navigator.serviceWorker.ready;
+
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        localStorage.setItem("studysync_local_notifs", "1");
+        setLocalFallbackActive(true);
+        setPushDiagnostic(
+          "Background Web Push is unavailable in this browser, so Open-App Desktop Alerts were enabled instead (fires while StudySync is open).",
+        );
+        await showDesktopNotification({
+          title: "StudySync Desktop Alerts Enabled",
+          body: "Open-app reminders are active on this device.",
+          url: "/settings?section=notifications",
+        });
+        toast.success("Desktop alerts enabled (open-app mode)!");
+        return;
+      }
+
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("Service Worker did not become ready within 8s.")),
+            8000,
+          ),
+        ),
+      ]);
+
       let pubKey = vapidPublicKey;
       if (!pubKey) {
         const prefRes = await fetch("/api/notifications/preferences");
@@ -652,10 +701,48 @@ export default function SettingsPage() {
       }
       if (!pubKey) throw new Error("VAPID key unavailable");
 
-      const subscription = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(pubKey),
-      });
+      let subscription: PushSubscription;
+      try {
+        subscription = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(pubKey),
+        });
+      } catch (subErr) {
+        const errName = subErr instanceof Error ? subErr.name : "";
+        const errMsg = subErr instanceof Error ? subErr.message : String(subErr);
+
+        // If an old VAPID subscription exists on this browser, unsubscribe and re-subscribe
+        if (errName === "InvalidStateError" || /applicationServerKey/i.test(errMsg)) {
+          const existing = await reg.pushManager.getSubscription();
+          if (existing) {
+            await existing.unsubscribe();
+          }
+          subscription = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(pubKey),
+          });
+        } else {
+          // Common on Linux/Arch Chromium (no Google FCM keys) or Brave (Push Messaging toggle off):
+          // Activate Open-App Desktop Alerts so laptop notifications still work cleanly.
+          localStorage.setItem("studysync_local_notifs", "1");
+          setLocalFallbackActive(true);
+          const hint = /push service error|registration failed|abort/i.test(errMsg)
+            ? `Browser Push Service failed (${errMsg}). On Brave, enable "Use Google services for push messaging" in brave://settings/privacy; on Arch Linux, Chromium lacks Google FCM keys (Google Chrome or Firefox support background Web Push). Open-App Desktop Alerts were enabled as fallback so reminders still fire while the PWA/tab is open.`
+            : `Web Push failed (${errMsg}). Open-App Desktop Alerts were enabled as fallback while the PWA/tab is open.`;
+          setPushDiagnostic(hint);
+          const shown = await showDesktopNotification({
+            title: "StudySync Desktop Alerts Active",
+            body: "Local desktop reminders are enabled while StudySync is open.",
+            url: "/settings?section=notifications",
+          });
+          toast.success(
+            shown
+              ? "Desktop alerts enabled (open-app fallback — see note below)"
+              : "Permission granted; see Web Push note below",
+          );
+          return;
+        }
+      }
 
       const subRes = await fetch("/api/notifications/subscribe", {
         method: "POST",
@@ -666,11 +753,15 @@ export default function SettingsPage() {
       const subJson = await subRes.json();
       setSubCount(subJson.subscriptionCount ?? 1);
       setNotifEnabled(true);
-      toast.success("This device is now registered for push alerts!");
+      localStorage.setItem("studysync_local_notifs", "1");
+      setLocalFallbackActive(true);
+      setPushDiagnostic(null);
+      toast.success("This device is now registered for background push alerts!");
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Could not enable push notifications",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Could not enable push notifications";
+      setPushDiagnostic(msg);
+      toast.error(msg);
     } finally {
       setSavingNotifs(false);
     }
@@ -701,10 +792,35 @@ export default function SettingsPage() {
   async function sendTestPush() {
     setTestingPush(true);
     try {
-      const res = await fetch("/api/notifications/test", { method: "POST" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Test failed");
-      toast.success(`Test notification dispatched to ${json.sent} device(s)!`);
+      let pushDispatched = false;
+      if (subCount > 0) {
+        const res = await fetch("/api/notifications/test", { method: "POST" });
+        const json = await res.json();
+        if (res.ok && json.sent > 0) {
+          pushDispatched = true;
+          toast.success(`Test notification dispatched to ${json.sent} device(s)!`);
+        } else if (!localFallbackActive) {
+          throw new Error(json.error || "Test failed");
+        }
+      }
+
+      if (!pushDispatched && notifPerm === "granted") {
+        const shown = await showDesktopNotification({
+          title: "StudySync Laptop Alert Test",
+          body: "Desktop notifications are working on this device!",
+          url: "/settings?section=notifications",
+          tag: "studysync-local-test",
+        });
+        if (shown) {
+          toast.success("Local desktop test notification triggered!");
+        } else {
+          throw new Error(
+            "OS/Browser suppressed the desktop notification. Check your desktop notification daemon (e.g. mako/swaync) or browser site permissions.",
+          );
+        }
+      } else if (!pushDispatched) {
+        throw new Error("Click 'Enable Push' first to grant notification permission.");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Test notification failed");
     } finally {
@@ -1578,48 +1694,64 @@ export default function SettingsPage() {
               </div>
 
               <div className="p-6 space-y-5">
-                <div className="rounded-xl border border-glass-border bg-white/[0.03] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1 text-xs">
-                    <p className="font-semibold text-foreground flex items-center gap-1.5">
-                      <Smartphone className="h-3.5 w-3.5 text-primary" />
-                      This Device
-                    </p>
-                    <p className="text-muted-foreground">
-                      Register this browser for scheduled class &amp; deadline reminders.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    {installPrompt && (
+                <div className="rounded-xl border border-glass-border bg-white/[0.03] p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1 text-xs">
+                      <p className="font-semibold text-foreground flex items-center gap-1.5 flex-wrap">
+                        <Smartphone className="h-3.5 w-3.5 text-primary" />
+                        This Device
+                        <span className="text-[10px] px-2 py-0.5 rounded-full border border-glass-border text-muted-foreground font-normal">
+                          Permission: {notifPerm}
+                        </span>
+                        {localFallbackActive && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-normal">
+                            Desktop Alerts On
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-muted-foreground">
+                        Register this browser for background Web Push and open-app desktop reminders.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      {installPrompt && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={handleInstallApp}
+                        >
+                          <Smartphone className="h-3.5 w-3.5 text-primary" /> Install App
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
-                        variant="outline"
-                        onClick={handleInstallApp}
+                        variant="glow"
+                        onClick={handleEnablePushOnDevice}
+                        disabled={savingNotifs}
                       >
-                        <Smartphone className="h-3.5 w-3.5 text-primary" /> Install App
+                        <Bell className="h-3.5 w-3.5" />{" "}
+                        {savingNotifs ? "Registering..." : "Enable Push"}
                       </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="glow"
-                      onClick={handleEnablePushOnDevice}
-                      disabled={savingNotifs}
-                    >
-                      <Bell className="h-3.5 w-3.5" /> Enable Push
-                    </Button>
-                    {subCount > 0 && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={sendTestPush}
-                        disabled={testingPush}
-                      >
-                        {testingPush ? "Sending..." : "Test Alert"}
-                      </Button>
-                    )}
+                      {(subCount > 0 || (localFallbackActive && notifPerm === "granted")) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={sendTestPush}
+                          disabled={testingPush}
+                        >
+                          {testingPush ? "Sending..." : "Test Alert"}
+                        </Button>
+                      )}
+                    </div>
                   </div>
+                  {pushDiagnostic && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                      {pushDiagnostic}
+                    </div>
+                  )}
                 </div>
 
                 <form onSubmit={saveNotifPreferences} className="space-y-5">

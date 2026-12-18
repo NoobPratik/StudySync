@@ -103,6 +103,65 @@ function repairJsonString(raw: string): string {
   return s;
 }
 
+/**
+ * Recovers a JSON object truncated mid-stream (e.g. hitting maxTokens inside "edges" or "nodes")
+ * by trimming back to the last cleanly closed object inside an array and closing open brackets.
+ */
+function recoverTruncatedJson(raw: string): string | null {
+  const start = raw.indexOf("{");
+  if (start === -1) return null;
+  const text = raw.slice(start);
+
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let lastCompleteArrayItemEnd = -1;
+  let lastCompleteStack: string[] = [];
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{" || ch === "[") {
+      stack.push(ch);
+    } else if (ch === "}" || ch === "]") {
+      const expected = ch === "}" ? "{" : "[";
+      if (stack.length > 0 && stack[stack.length - 1] === expected) {
+        stack.pop();
+        if (stack.length === 0) {
+          return text.slice(0, i + 1);
+        }
+        // Record safe cut point right after an object inside an array (e.g. nodes[k] or edges[k])
+        if (ch === "}" && stack[stack.length - 1] === "[") {
+          lastCompleteArrayItemEnd = i + 1;
+          lastCompleteStack = [...stack];
+        }
+      }
+    }
+  }
+
+  if (lastCompleteArrayItemEnd > 0 && lastCompleteStack.length > 0) {
+    let prefix = text.slice(0, lastCompleteArrayItemEnd).replace(/,\s*$/, "");
+    for (let j = lastCompleteStack.length - 1; j >= 0; j--) {
+      prefix += lastCompleteStack[j] === "[" ? "]" : "}";
+    }
+    return prefix;
+  }
+
+  return null;
+}
+
 export function extractRawJsonObject(raw: string): unknown {
   const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const strayClose = withoutThink.indexOf("</think>");
@@ -119,12 +178,19 @@ export function extractRawJsonObject(raw: string): unknown {
       ? candidate.slice(firstBrace, lastBrace + 1)
       : candidate;
 
-  for (const attempt of [
+  const truncatedRecovered = recoverTruncatedJson(candidate);
+
+  const attempts = [
     candidate,
     sliced,
     repairJsonString(candidate),
     repairJsonString(sliced),
-  ]) {
+    ...(truncatedRecovered
+      ? [truncatedRecovered, repairJsonString(truncatedRecovered)]
+      : []),
+  ];
+
+  for (const attempt of attempts) {
     try {
       return JSON.parse(attempt);
     } catch {
@@ -795,11 +861,11 @@ OUTPUT CONTRACT — Return ONLY a single valid JSON object (no markdown fences, 
   "nodes": [
     {
       "id": "n1",
-      "label": "Short Node Label (2-6 words)",
-      "summary": "Clear, insightful 2-4 sentence explanation. Supports inline LaTeX like $E = mc^2$.",
-      "formula": "Optional LaTeX expression e.g. $$\\\\det(A - \\\\lambda I) = 0$$ or null",
-      "codeSnippet": "Optional concise code/pseudocode/algorithm snippet or null",
-      "examTip": "Optional high-yield exam pitfall, common mistake, or memory hook, or null",
+      "label": "Short Node Label (2-5 words)",
+      "summary": "Crisp 1-2 sentence explanation of intuition & mechanism. Supports inline LaTeX like $E = mc^2$.",
+      "formula": "Key LaTeX expression e.g. $$\\\\det(A - \\\\lambda I) = 0$$ (omit if none)",
+      "codeSnippet": "Concise pseudocode/code (omit if none)",
+      "examTip": "High-yield exam pitfall or memory hook (omit if none)",
       "importance": "core | supporting | detail",
       "parentId": null
     }
@@ -809,7 +875,7 @@ OUTPUT CONTRACT — Return ONLY a single valid JSON object (no markdown fences, 
       "id": "e1",
       "source": "n3",
       "target": "n7",
-      "label": "requires / contrasts with / generalizes",
+      "label": "requires / contrasts with",
       "kind": "cross-link | prerequisite | contrast"
     }
   ]
@@ -817,17 +883,17 @@ OUTPUT CONTRACT — Return ONLY a single valid JSON object (no markdown fences, 
 
 STRICT DESIGN RULES:
 1. GROUNDING FIRST: Ground definitions, notation, theorems, and examples in the provided syllabus and uploaded note excerpts whenever available. Do NOT fabricate citations.
-2. TREE + CROSS-LINKS:
+2. TREE + CROSS-LINKS ONLY:
    - Exactly ONE root node with "parentId": null and "importance": "core" matching "rootId".
    - Every other node MUST have a valid "parentId" pointing to another node in "nodes" (forming an acyclic tree with 2–4 hierarchy levels).
-   - Add 2–6 meaningful cross-links in "edges" connecting non-parent/child concepts (kind: "prerequisite", "contrast", or "cross-link") with crisp 1–3 word labels.
-3. RICH ACADEMIC DETAIL:
-   - "label": 2–6 words, scannable inside a graph node.
-   - "summary": genuinely educational, explaining intuition + mechanism + why it matters.
-   - "formula": include key mathematical/chemical equations in LaTeX (wrap in $$...$$ or $...$ and DOUBLE-ESCAPE all backslashes inside JSON strings, e.g. "\\\\frac{a}{b}", "\\\\lambda", "\\\\rightarrow"). Omit or set null if not applicable.
-   - "codeSnippet": include clean pseudocode or language snippet for CS/programming topics. Omit or set null if not applicable.
-   - "examTip": include specific exam traps, sign conventions, edge cases, or grading rubrics on core/supporting nodes.
-4. SIZE: Generate ${depthConfig.min} to ${depthConfig.max} nodes with balanced branching (3–6 main branches from root, 2–4 details per branch).`;
+   - In "edges", include ONLY 2–5 meaningful non-parent cross-links ("prerequisite", "contrast", or "cross-link"). Do NOT emit parent-child "hierarchy" edges in "edges" (parentId already defines the tree!).
+3. CONCISE ACADEMIC DETAIL (avoid verbose paragraphs so JSON never truncates):
+   - "label": 2–5 words, scannable inside a graph node.
+   - "summary": crisp 1–2 sentences (<= 240 chars) explaining intuition + mechanism.
+   - "formula": include key equations in LaTeX (DOUBLE-ESCAPE backslashes inside JSON strings, e.g. "\\\\frac{a}{b}"). Omit key if not applicable.
+   - "codeSnippet": concise snippet only for CS/programming topics. Omit key if not applicable.
+   - "examTip": specific exam trap or grading check on core/supporting nodes. Omit key if not applicable.
+4. SIZE: Generate ${depthConfig.min} to ${depthConfig.max} nodes with balanced branching (3–5 main branches from root, 2–3 details per branch).`;
 
   const materialParts: string[] = [];
   if (ctx.syllabusContext?.trim()) {

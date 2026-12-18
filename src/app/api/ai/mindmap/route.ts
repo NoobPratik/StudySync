@@ -10,6 +10,7 @@ import {
   computeAiBudgets,
   ensureNoteText,
   getUserAiConfig,
+  recordAiLog,
 } from "@/lib/ai";
 import { isLocalLlmBaseUrl } from "@/lib/local-llm-relay";
 import { createNoteToolExecutor, NOTE_READER_TOOLS } from "@/lib/note-tools";
@@ -696,7 +697,7 @@ export async function POST(request: NextRequest) {
       : null;
 
     const maxTokens =
-      d.depth === "deep" ? 3600 : d.depth === "compact" ? 1800 : 2600;
+      d.depth === "deep" ? 4800 : d.depth === "compact" ? 2000 : 3200;
 
     const messages = [
       { role: "system" as const, content: prompt.system },
@@ -822,7 +823,24 @@ export async function POST(request: NextRequest) {
                 onToken: (tok) => sendEvent("token", { text: tok }),
                 messages,
               });
-              graph = parseAndValidateMindmap(retryRes.content, fallbackTitle);
+              try {
+                graph = parseAndValidateMindmap(retryRes.content, fallbackTitle);
+              } catch (retryErr) {
+                await recordAiLog({
+                  userId: user.id,
+                  feature: "mindmap_parse_error",
+                  model: retryRes.model,
+                  durationMs: 0,
+                  status: "ERROR",
+                  inputPrompt: `Topic: ${fallbackTitle}`,
+                  rawOutput: retryRes.content,
+                  errorMessage:
+                    retryErr instanceof Error
+                      ? retryErr.message
+                      : "Mindmap validation failed",
+                });
+                throw retryErr;
+              }
             }
           }
 
