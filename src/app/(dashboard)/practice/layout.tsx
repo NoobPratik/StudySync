@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
+import { PracticeNav } from "@/components/practice/practice-nav";
 
 export const metadata: Metadata = {
   title: "Practice Studio",
   description:
-    "Practice spaced-repetition AI flashcards and sample-paper mock exams by module.",
+    "Focused workspaces for spaced-repetition flashcards, PYQ question patterns, timed mock exams, and interactive concept mindmaps.",
 };
 
 export default function PracticeRouteLayout({
@@ -11,5 +12,10 @@ export default function PracticeRouteLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return children;
+  return (
+    <div className="space-y-5">
+      <PracticeNav />
+      {children}
+    </div>
+  );
 }

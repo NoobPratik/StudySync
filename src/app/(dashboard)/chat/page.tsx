@@ -48,6 +48,9 @@ import {
   KeyRound,
   Check,
   Image as ImageIcon,
+  AlertTriangle,
+  Copy,
+  Wifi,
 } from "lucide-react";
 import { AiDebugPanel } from "@/components/ui/ai-debug-panel";
 import { AiLogsButton } from "@/components/ui/ai-logs-dialog";
@@ -97,6 +100,14 @@ import { StudioSwitch } from "@/components/ui/studio-controls";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { readSseStream } from "@/lib/sse-client";
+import {
+  getLocalCorsSetupInstructions,
+  isLocalLlmBaseUrl,
+  LocalLlmRelayError,
+  runLocalLlmChatRelay,
+  testBrowserLocalLlmConnection,
+  type LocalLlmErrorInfo,
+} from "@/lib/local-llm-relay";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn } from "@/lib/utils";
 
@@ -273,6 +284,9 @@ function ChatWorkspace() {
 
   const [lastOpenedNotes, setLastOpenedNotes] = useState<OpenedNote[]>([]);
   const [lastWebSources, setLastWebSources] = useState<WebSource[]>([]);
+  const [localCorsAlert, setLocalCorsAlert] = useState<LocalLlmErrorInfo | null>(null);
+  const [testingCorsAlert, setTestingCorsAlert] = useState(false);
+  const [copiedCorsCmdId, setCopiedCorsCmdId] = useState<string | null>(null);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -569,6 +583,7 @@ function ChatWorkspace() {
         if (json.config) {
           setAiModelName(json.config.model || preset.model);
           setAiBaseUrl(json.config.baseUrl || preset.baseUrl);
+          setLocalCorsAlert(null);
           setAiContextWindow(json.config.contextWindow || preset.contextWindow);
           setActivePresetId(json.config.activePresetId || preset.id);
           setSavedPresets(json.config.savedPresets || []);
@@ -748,12 +763,189 @@ function ChatWorkspace() {
       setStreamingPrompt("");
       setLastOpenedNotes([]);
       setLastWebSources([]);
+      setLocalCorsAlert(null);
       setSending(true);
       if (opts.action === "chat" && !opts.message) setInput("");
       if (attachmentsToSend.length > 0) setPendingAttachments([]);
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+
+      let activeBaseUrl = aiBaseUrl;
+      if (!activeBaseUrl) {
+        try {
+          const cfgRes = await fetch("/api/ai/config", { signal: controller.signal });
+          if (cfgRes.ok) {
+            const cfgJson = await cfgRes.json();
+            if (cfgJson?.config?.baseUrl) {
+              activeBaseUrl = cfgJson.config.baseUrl;
+              setAiBaseUrl(activeBaseUrl);
+            }
+          }
+        } catch {
+          // Ignore and let main request proceed
+        }
+      }
+
+      const useBrowserLocalRelay = isLocalLlmBaseUrl(activeBaseUrl);
+
+      if (useBrowserLocalRelay) {
+        const relayStartedAt = Date.now();
+        let partialReply = "";
+        let partialThinking = "";
+        let preparedSavePayload: Record<string, unknown> | null = null;
+        let preparedModel = aiModelName || "local-llm";
+
+        try {
+          const prepRes = await fetch("/api/ai/chat/prepare", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              threadId: targetThreadId,
+              subjectId: resolvedSub,
+              moduleId: resolvedMod,
+              topicId: resolvedTop,
+              action: opts.action,
+              message: content,
+              attachments: attachmentsToSend,
+              useWebSearch: useWebSearchRef.current,
+              think: useThinkingRef.current,
+            }),
+          });
+
+          if (!prepRes.ok) {
+            const err = await prepRes.json().catch(() => ({}));
+            throw new Error(err.error || "Failed to prepare tutor request");
+          }
+
+          const prep = await prepRes.json();
+          preparedSavePayload = prep.savePayload || null;
+          if (prep.relay?.model) preparedModel = prep.relay.model;
+
+          if (prep.meta) {
+            if (prep.meta.openedNotes) setLastOpenedNotes(prep.meta.openedNotes);
+            if (prep.meta.webSources) setLastWebSources(prep.meta.webSources);
+            if (prep.meta.debugMode !== undefined) {
+              setDebugModeActive(prep.meta.debugMode);
+            }
+            if (prep.meta.model) setDebugModel(prep.meta.model);
+            if (prep.meta.promptPreview) setStreamingPrompt(prep.meta.promptPreview);
+            if (prep.meta.subject?.id) setSelectedSubjectId(prep.meta.subject.id);
+            if (prep.meta.module?.id) setSelectedModuleId(prep.meta.module.id);
+            if (prep.meta.topic?.id) setSelectedTopicId(prep.meta.topic.id);
+          }
+
+          const relayResult = await runLocalLlmChatRelay({
+            baseUrl: prep.relay.baseUrl,
+            apiKey: prep.relay.apiKey,
+            model: prep.relay.model,
+            messages: prep.relay.messages,
+            tools: prep.relay.tools,
+            think: prep.relay.think,
+            temperature: prep.relay.temperature,
+            topP: prep.relay.topP,
+            presencePenalty: prep.relay.presencePenalty,
+            repeatPenalty: prep.relay.repeatPenalty,
+            maxTokens: prep.relay.maxTokens,
+            maxThinkingChars: prep.relay.maxThinkingChars,
+            timeoutSeconds: prep.relay.timeoutSeconds,
+            maxToolRounds: 5,
+            termId: prep.relay.termId,
+            subjectId: prep.relay.subjectId,
+            initialOpenedNotes: prep.relay.openedNotes,
+            signal: controller.signal,
+            onThinking: (txt) => {
+              partialThinking += txt;
+              setStreamingThinking((prev) => prev + txt);
+            },
+            onToken: (tok) => {
+              partialReply += tok;
+              setStreamingReply((prev) => prev + tok);
+            },
+            onToolProgress: (_summary, nextOpened) => {
+              setLastOpenedNotes(nextOpened);
+            },
+          });
+
+          const saveRes = await fetch("/api/ai/chat/save", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...(prep.savePayload || {}),
+              status: "SUCCESS",
+              reply: relayResult.content,
+              thinking: relayResult.thinking,
+              model: relayResult.model,
+              durationMs: relayResult.durationMs,
+              openedNotes: relayResult.openedNotes,
+            }),
+          });
+
+          const saveJson = await saveRes.json().catch(() => ({}));
+          if (!saveRes.ok) {
+            throw new Error(saveJson.error || "Failed to save tutor reply");
+          }
+
+          const updated = saveJson.thread as Thread | undefined;
+          if (updated) {
+            setThreads((prev) => {
+              const exists = prev.some((t) => t.id === updated.id);
+              return exists
+                ? prev.map((t) => (t.id === updated.id ? updated : t))
+                : [updated, ...prev];
+            });
+            setActiveThreadId(updated.id);
+            if (updated.subjectId) setSelectedSubjectId(updated.subjectId);
+            if (updated.moduleId) setSelectedModuleId(updated.moduleId);
+            if (updated.topicId) setSelectedTopicId(updated.topicId);
+          }
+          if (saveJson.openedNotes) setLastOpenedNotes(saveJson.openedNotes);
+          if (saveJson.webSources) setLastWebSources(saveJson.webSources);
+        } catch (err) {
+          const isAbort =
+            (err instanceof DOMException && err.name === "AbortError") ||
+            (err instanceof LocalLlmRelayError && err.info.kind === "abort");
+
+          if (preparedSavePayload) {
+            fetch("/api/ai/chat/save", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                ...preparedSavePayload,
+                status: isAbort ? "STOPPED" : "ERROR",
+                reply: partialReply.trim(),
+                thinking: partialThinking.trim(),
+                model: preparedModel,
+                durationMs: Date.now() - relayStartedAt,
+                errorMessage: isAbort
+                  ? "Stopped by user"
+                  : err instanceof Error
+                    ? err.message
+                    : "Local LLM relay failed",
+              }),
+            }).catch(() => {});
+          }
+
+          if (isAbort) {
+            toast.info("Generation stopped");
+          } else if (
+            err instanceof LocalLlmRelayError &&
+            err.info.isCorsOrNetwork
+          ) {
+            setLocalCorsAlert(err.info);
+            toast.error("Local LLM connection blocked by browser CORS / network policy");
+          } else {
+            toast.error(err instanceof Error ? err.message : "Tutor request failed");
+          }
+        } finally {
+          abortControllerRef.current = null;
+          setPendingPrompt(null);
+          setStreamingReply("");
+          setSending(false);
+        }
+        return;
+      }
 
       try {
         const res = await fetch("/api/ai/chat", {
@@ -852,6 +1044,8 @@ function ChatWorkspace() {
       pendingAttachments,
       threads,
       activeThreadId,
+      aiBaseUrl,
+      aiModelName,
     ],
   );
 
@@ -2325,6 +2519,135 @@ function ChatWorkspace() {
               </>
             )}
           </div>
+
+          {/* Inline Actionable CORS Alert if Localhost Fetch Was Blocked */}
+          {localCorsAlert && (
+            <div className="shrink-0 px-3 sm:px-6 pt-2">
+              <div className="max-w-3xl mx-auto rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-semibold text-foreground">
+                        Local LLM Blocked by Browser CORS / Network Policy
+                      </p>
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        {localCorsAlert.message}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLocalCorsAlert(null)}
+                    className="p-1 rounded-lg text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+                    title="Dismiss alert"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {getLocalCorsSetupInstructions().map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-lg border border-glass-border/70 bg-background/60 p-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-semibold text-[11px] text-foreground">
+                          {item.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-muted-foreground">
+                          {item.badge}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-muted-foreground leading-relaxed">
+                        {item.description}
+                      </p>
+                      {item.command && (
+                        <div className="flex items-center justify-between gap-1 rounded bg-black/40 border border-white/[0.06] px-2 py-1">
+                          <code className="text-[10px] font-mono text-accent truncate">
+                            {item.command.split("\n")[0]}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(item.command!);
+                                setCopiedCorsCmdId(item.id);
+                                toast.success("Copied command");
+                                setTimeout(
+                                  () =>
+                                    setCopiedCorsCmdId((prev) =>
+                                      prev === item.id ? null : prev,
+                                    ),
+                                  1800,
+                                );
+                              } catch {
+                                toast.error("Failed to copy");
+                              }
+                            }}
+                            className="p-0.5 text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+                            title="Copy command"
+                          >
+                            {copiedCorsCmdId === item.id ? (
+                              <Check className="h-3 w-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[11px] gap-1.5 bg-background/60"
+                    disabled={testingCorsAlert}
+                    onClick={async () => {
+                      setTestingCorsAlert(true);
+                      try {
+                        const res = await testBrowserLocalLlmConnection({
+                          baseUrl: localCorsAlert.baseUrl,
+                          model: aiModelName,
+                        });
+                        if (res.ok) {
+                          setLocalCorsAlert(null);
+                          toast.success(
+                            `Connected to ${res.resolvedModel || aiModelName} (${res.latencyMs}ms)! You can resend now.`,
+                          );
+                        } else {
+                          toast.error(res.error || "Still unable to reach local LLM");
+                        }
+                      } finally {
+                        setTestingCorsAlert(false);
+                      }
+                    }}
+                  >
+                    {testingCorsAlert ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Wifi className="h-3 w-3 text-primary" />
+                    )}
+                    Test Browser Connection
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-[11px]"
+                    onClick={() => router.push("/settings?section=ai")}
+                  >
+                    Open AI Settings
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Sleek Unified Composer Dock */}
           <div className="shrink-0 px-3 sm:px-6 pt-1.5 pb-[max(0.65rem,env(safe-area-inset-bottom))]">
