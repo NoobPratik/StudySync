@@ -718,18 +718,28 @@ export interface MindmapPromptContext {
   materialExcerpts?: string;
   notesInventorySummary?: string;
   hasNoteTools?: boolean;
+  maxNodesCap?: number;
 }
 
 export function buildMindmapGenerationPrompt(ctx: MindmapPromptContext): {
   system: string;
   user: string;
 } {
-  const depthConfig =
+  const baseDepth =
     ctx.depth === "compact"
-      ? { min: 8, max: 12, desc: "focused high-level overview (8–12 nodes)" }
+      ? { min: 8, max: 12, label: "focused high-level overview" }
       : ctx.depth === "deep"
-        ? { min: 18, max: 26, desc: "deep exam-ready concept graph (18–26 nodes)" }
-        : { min: 12, max: 18, desc: "balanced concept mindmap (12–18 nodes)" };
+        ? { min: 18, max: 26, label: "deep exam-ready concept graph" }
+        : { min: 12, max: 18, label: "balanced concept mindmap" };
+  const cappedMax = ctx.maxNodesCap
+    ? Math.max(8, Math.min(baseDepth.max, ctx.maxNodesCap))
+    : baseDepth.max;
+  const cappedMin = Math.min(baseDepth.min, Math.max(6, cappedMax - 3));
+  const depthConfig = {
+    min: cappedMin,
+    max: cappedMax,
+    desc: `${baseDepth.label} (${cappedMin}–${cappedMax} nodes)`,
+  };
 
   const targetFocus = [
     ctx.subjectName ? `Subject: ${ctx.subjectName}` : null,

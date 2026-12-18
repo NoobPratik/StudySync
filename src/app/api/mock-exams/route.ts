@@ -5,12 +5,15 @@ import { getApiUser } from "@/lib/session";
 import {
   buildCourseStudyContext,
   callAiChat,
+  callAiChatStream,
   computeAiBudgets,
   ensureNoteText,
   extractJsonFromAi,
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { isLocalLlmBaseUrl } from "@/lib/local-llm-relay";
+import { createKeepaliveSseResponse } from "@/lib/sse-server";
 import { ensureActiveTerm } from "@/lib/terms";
 import { cleanExtractedDocumentText } from "@/lib/text-sanitize";
 
@@ -51,6 +54,76 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
+
+    type ParsedExamShape = {
+      title?: string;
+      totalMarks?: number;
+      durationMinutes?: number;
+      patternNotes?: string;
+      sections?: Array<{
+        title: string;
+        instructions?: string;
+        questions: Array<{
+          number: string;
+          question: string;
+          marks: number;
+          type?: string;
+          modelAnswer: string;
+          markingScheme?: string;
+        }>;
+      }>;
+    };
+
+    if (body?.action === "commit_generate") {
+      const rawContent = typeof body.rawContent === "string" ? body.rawContent : "";
+      const subjectId = typeof body.subjectId === "string" ? body.subjectId : "";
+      const subjectName =
+        typeof body.subjectName === "string" ? body.subjectName : "Subject";
+      const samplePaperId =
+        typeof body.samplePaperId === "string" ? body.samplePaperId : null;
+      const totalMarks = Number(body.totalMarks) || 50;
+      const durationMinutes = Number(body.durationMinutes) || 90;
+
+      const subject = await prisma.subject.findFirst({
+        where: { id: subjectId, userId: user.id },
+        select: { id: true, name: true },
+      });
+      if (!subject) {
+        return NextResponse.json({ error: "Subject not found" }, { status: 404 });
+      }
+
+      const parsedExam = extractJsonFromAi<ParsedExamShape>(rawContent);
+      if (!parsedExam.sections || parsedExam.sections.length === 0) {
+        return NextResponse.json(
+          { error: "AI returned an empty mock exam structure" },
+          { status: 400 },
+        );
+      }
+
+      const activeTerm = await ensureActiveTerm(user.id);
+      const exam = await prisma.mockExam.create({
+        data: {
+          userId: user.id,
+          termId: activeTerm.id,
+          subjectId: subject.id,
+          samplePaperId,
+          title:
+            parsedExam.title?.trim() || `${subjectName || subject.name} Mock Exam`,
+          durationMinutes: parsedExam.durationMinutes || durationMinutes,
+          totalMarks: parsedExam.totalMarks || totalMarks,
+          examContent: JSON.stringify(parsedExam),
+        },
+        include: {
+          subject: { select: { id: true, name: true, code: true, color: true } },
+          samplePaper: { select: { id: true, title: true } },
+        },
+      });
+      return NextResponse.json({ mockExam: exam, model: body.model || null }, { status: 201 });
+    }
+
+    const streamMode = body?.stream === true;
+    const allowBrowserRelay = body?.allowBrowserRelay === true;
+
     const parsed = generateMockSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -95,7 +168,7 @@ export async function POST(request: NextRequest) {
     }
 
     const cfg = await getUserAiConfig(user.id);
-    const budgets = computeAiBudgets(cfg.contextWindow);
+    const budgets = computeAiBudgets(cfg.contextWindow, cfg.model);
 
     const [samplePaper, notes, courseCtx, archetypes] = await Promise.all([
       samplePaperId
@@ -223,50 +296,26 @@ export async function POST(request: NextRequest) {
       notesSummary,
     });
 
-    const { content, model } = await callAiChat({
-      userId: user.id,
-      logFeature: "mock_exam_generate",
-      signal: request.signal,
-      ...aiRequest,
-    });
-
-    type ParsedExamShape = {
-      title?: string;
-      totalMarks?: number;
-      durationMinutes?: number;
-      patternNotes?: string;
-      sections?: Array<{
-        title: string;
-        instructions?: string;
-        questions: Array<{
-          number: string;
-          question: string;
-          marks: number;
-          type?: string;
-          modelAnswer: string;
-          markingScheme?: string;
-        }>;
-      }>;
-    };
-
-    let parsedExam: ParsedExamShape;
-    try {
-      parsedExam = extractJsonFromAi<ParsedExamShape>(content);
-    } catch {
-      // Fallback: if the model ignored json_object mode and emitted a Markdown document, convert it cleanly to JSON
-      const repaired = await callAiChat({
-        userId: user.id,
-        logFeature: "mock_exam_json_repair",
-        tier: "fast",
-        think: false,
-        jsonMode: true,
-        temperature: 0.1,
-        maxTokens: 4000,
-        signal: request.signal,
-        messages: [
-          {
-            role: "system",
-            content: `Convert the following mock exam document into STRICT valid JSON matching this exact schema (escape all LaTeX backslashes as \\\\):
+    const saveGeneratedExam = async (rawContent: string, repairFn?: (msg: string) => void) => {
+      let parsedExam: ParsedExamShape;
+      try {
+        parsedExam = extractJsonFromAi<ParsedExamShape>(rawContent);
+      } catch {
+        repairFn?.("Repairing mock exam JSON structure...");
+        const repaired = await callAiChatStream({
+          userId: user.id,
+          logFeature: "mock_exam_json_repair",
+          tier: "fast",
+          think: false,
+          jsonMode: true,
+          temperature: 0.1,
+          maxTokens: 4000,
+          signal: request.signal,
+          onToken: () => {},
+          messages: [
+            {
+              role: "system",
+              content: `Convert the following mock exam document into STRICT valid JSON matching this exact schema (escape all LaTeX backslashes as \\\\):
 {
   "title": "${subject.name} Mock Exam",
   "totalMarks": ${totalMarks},
@@ -289,39 +338,93 @@ export async function POST(request: NextRequest) {
     }
   ]
 }`,
-          },
-          { role: "user", content: content.slice(0, 18000) },
-        ],
+            },
+            { role: "user", content: rawContent.slice(0, 18000) },
+          ],
+        });
+        parsedExam = extractJsonFromAi<ParsedExamShape>(repaired.content);
+      }
+
+      if (!parsedExam.sections || parsedExam.sections.length === 0) {
+        throw new Error("AI returned an empty mock exam structure");
+      }
+
+      const activeTerm = await ensureActiveTerm(user.id);
+      return prisma.mockExam.create({
+        data: {
+          userId: user.id,
+          termId: activeTerm.id,
+          subjectId: subject.id,
+          samplePaperId: samplePaper?.id || null,
+          title: parsedExam.title?.trim() || `${subject.name} Mock Exam`,
+          durationMinutes: parsedExam.durationMinutes || durationMinutes,
+          totalMarks: parsedExam.totalMarks || totalMarks,
+          examContent: JSON.stringify(parsedExam),
+        },
+        include: {
+          subject: { select: { id: true, name: true, code: true, color: true } },
+          samplePaper: { select: { id: true, title: true } },
+        },
       });
-      parsedExam = extractJsonFromAi<ParsedExamShape>(repaired.content);
+    };
+
+    if (allowBrowserRelay && isLocalLlmBaseUrl(cfg.baseUrl)) {
+      return NextResponse.json({
+        relay: true,
+        commitAction: "commit_generate",
+        aiConfig: {
+          baseUrl: cfg.baseUrl,
+          model: cfg.model,
+          contextWindow: budgets.contextWindow,
+          timeoutSeconds: cfg.timeoutSeconds,
+          temperature: aiRequest.temperature ?? cfg.temperature,
+        },
+        relayRequest: {
+          messages: aiRequest.messages,
+          think: aiRequest.think,
+          temperature: aiRequest.temperature,
+          presencePenalty: aiRequest.presencePenalty,
+          repeatPenalty: aiRequest.repeatPenalty,
+          maxTokens: aiRequest.maxTokens,
+          jsonMode: true,
+        },
+        commitContext: {
+          subjectId: subject.id,
+          subjectName: subject.name,
+          samplePaperId: samplePaper?.id || null,
+          totalMarks,
+          durationMinutes,
+        },
+      });
     }
 
-    if (!parsedExam.sections || parsedExam.sections.length === 0) {
-      return NextResponse.json(
-        { error: "AI returned an empty mock exam structure" },
-        { status: 400 },
+    if (streamMode) {
+      return createKeepaliveSseResponse(
+        request.signal,
+        async ({ sendEvent, sendProgress }) => {
+          sendProgress(`Drafting ${totalMarks}-mark mock exam for ${subject.name}...`);
+          const { content, model } = await callAiChatStream({
+            userId: user.id,
+            logFeature: "mock_exam_generate",
+            signal: request.signal,
+            ...aiRequest,
+            onToken: (tok) => sendEvent("token", { text: tok }),
+            onThinking: (th) => sendEvent("thinking", { text: th }),
+          });
+          const exam = await saveGeneratedExam(content, sendProgress);
+          sendEvent("done", { mockExam: exam, model });
+        },
       );
     }
 
-    const activeTerm = await ensureActiveTerm(user.id);
-    const exam = await prisma.mockExam.create({
-      data: {
-        userId: user.id,
-        termId: activeTerm.id,
-        subjectId: subject.id,
-        samplePaperId: samplePaper?.id || null,
-        title:
-          parsedExam.title?.trim() || `${subject.name} Mock Exam`,
-        durationMinutes: parsedExam.durationMinutes || durationMinutes,
-        totalMarks: parsedExam.totalMarks || totalMarks,
-        examContent: JSON.stringify(parsedExam),
-      },
-      include: {
-        subject: { select: { id: true, name: true, code: true, color: true } },
-        samplePaper: { select: { id: true, title: true } },
-      },
+    const { content, model } = await callAiChat({
+      userId: user.id,
+      logFeature: "mock_exam_generate",
+      signal: request.signal,
+      ...aiRequest,
     });
 
+    const exam = await saveGeneratedExam(content);
     return NextResponse.json({ mockExam: exam, model }, { status: 201 });
   } catch (err) {
     return NextResponse.json(

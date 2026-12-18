@@ -6,11 +6,14 @@ import { getApiUser } from "@/lib/session";
 import {
   buildCourseStudyContext,
   callAiChat,
+  callAiChatStream,
   computeAiBudgets,
   ensureNoteText,
   getUserAiConfig,
 } from "@/lib/ai";
+import { isLocalLlmBaseUrl } from "@/lib/local-llm-relay";
 import { createNoteToolExecutor, NOTE_READER_TOOLS } from "@/lib/note-tools";
+import { createKeepaliveSseResponse } from "@/lib/sse-server";
 import { ensureActiveTerm } from "@/lib/terms";
 import {
   buildMindmapExpandPrompt,
@@ -175,6 +178,107 @@ export async function POST(request: NextRequest) {
   const action = typeof body.action === "string" ? body.action : "generate";
 
   try {
+    const streamMode = body.stream === true;
+    const allowBrowserRelay = body.allowBrowserRelay === true;
+
+    // ─── Commit Browser-Relay Mindmap Outputs ────────────────────────────
+    if (action === "commit_generate") {
+      const rawContent = typeof body.rawContent === "string" ? body.rawContent : "";
+      const model = typeof body.model === "string" ? body.model : null;
+      const fallbackTitle =
+        typeof body.fallbackTitle === "string" && body.fallbackTitle.trim()
+          ? body.fallbackTitle.trim()
+          : "Study Mindmap";
+      const graph = parseAndValidateMindmap(rawContent, fallbackTitle);
+      const nowIso = new Date().toISOString();
+      const id = `mm-${crypto.randomUUID().slice(0, 12)}`;
+      const savedMindmap = await saveUserMindmap(user.id, {
+        id,
+        title: graph.title,
+        sourceMode:
+          body.sourceMode === "notes" || body.sourceMode === "concept"
+            ? body.sourceMode
+            : "subject",
+        subjectId: typeof body.subjectId === "string" ? body.subjectId : null,
+        subjectName: typeof body.subjectName === "string" ? body.subjectName : null,
+        moduleId: typeof body.moduleId === "string" ? body.moduleId : null,
+        topicId: typeof body.topicId === "string" ? body.topicId : null,
+        noteIds: Array.isArray(body.noteIds)
+          ? body.noteIds.filter((x): x is string => typeof x === "string")
+          : [],
+        prompt: typeof body.conceptPrompt === "string" ? body.conceptPrompt : null,
+        layout:
+          body.layout === "tree" || body.layout === "flow"
+            ? body.layout
+            : "radial",
+        model,
+        graph,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return NextResponse.json(
+        { mindmap: savedMindmap, model },
+        { status: 201 },
+      );
+    }
+
+    if (action === "commit_expand") {
+      const rawContent = typeof body.rawContent === "string" ? body.rawContent : "";
+      const model = typeof body.model === "string" ? body.model : null;
+      const mindmapId =
+        typeof body.mindmapId === "string" ? body.mindmapId : null;
+      const nodeId = typeof body.nodeId === "string" ? body.nodeId : "";
+      const savedExisting = mindmapId
+        ? await getUserMindmap(user.id, mindmapId)
+        : null;
+      const parsedBase = body.graph
+        ? MindmapGraphSchema.safeParse(body.graph)
+        : null;
+      const baseGraph =
+        (parsedBase?.success ? parsedBase.data : null) || savedExisting?.graph;
+      if (!baseGraph || !nodeId) {
+        return NextResponse.json(
+          { error: "Mindmap graph or nodeId missing for expand commit" },
+          { status: 400 },
+        );
+      }
+      const expansion = parseAndValidateExpansion(rawContent, baseGraph, nodeId);
+      const updatedGraph = MindmapGraphSchema.parse({
+        ...baseGraph,
+        nodes: [...baseGraph.nodes, ...expansion.nodes],
+        edges: [...baseGraph.edges, ...expansion.edges],
+      });
+      let savedMindmap: SavedMindmap | null = null;
+      if (savedExisting) {
+        savedMindmap = await saveUserMindmap(user.id, {
+          ...savedExisting,
+          graph: updatedGraph,
+          model: model || savedExisting.model,
+        });
+      }
+      return NextResponse.json({
+        graph: updatedGraph,
+        mindmap: savedMindmap,
+        addedNodes: expansion.nodes,
+        addedEdges: expansion.edges,
+        model,
+      });
+    }
+
+    if (action === "commit_quiz") {
+      const rawContent = typeof body.rawContent === "string" ? body.rawContent : "";
+      const model = typeof body.model === "string" ? body.model : null;
+      const parsedNode = MindmapNodeSchema.safeParse(body.node);
+      if (!parsedNode.success) {
+        return NextResponse.json(
+          { error: "Invalid node payload for quiz commit" },
+          { status: 400 },
+        );
+      }
+      const quiz = parseAndValidateNodeQuiz(rawContent, parsedNode.data);
+      return NextResponse.json({ quiz, model });
+    }
+
     // ─── Save / Update Existing Mindmap ──────────────────────────────────
     if (action === "save") {
       const parsed = saveRequestSchema.safeParse(body);
@@ -217,12 +321,66 @@ export async function POST(request: NextRequest) {
         );
       }
       const d = parsed.data;
+      const aiConfig = await getUserAiConfig(user.id);
       const prompt = buildMindmapQuizPrompt({
         graphTitle: d.graphTitle,
         node: d.node,
         parentLabel: d.parentLabel,
         siblingLabels: d.siblingLabels,
       });
+      const quizMessages = [
+        { role: "system" as const, content: prompt.system },
+        { role: "user" as const, content: prompt.user },
+      ];
+      const quizModel = aiConfig.fastModel?.trim() || aiConfig.model;
+
+      if (allowBrowserRelay && isLocalLlmBaseUrl(aiConfig.baseUrl)) {
+        return NextResponse.json({
+          relay: true,
+          commitAction: "commit_quiz",
+          aiConfig: {
+            baseUrl: aiConfig.baseUrl,
+            model: quizModel,
+            contextWindow: aiConfig.contextWindow,
+            timeoutSeconds: aiConfig.timeoutSeconds,
+            temperature: 0.35,
+          },
+          relayRequest: {
+            messages: quizMessages,
+            think: false,
+            temperature: 0.35,
+            maxTokens: 1400,
+            jsonMode: true,
+          },
+          commitContext: {
+            node: d.node,
+          },
+        });
+      }
+
+      if (streamMode) {
+        return createKeepaliveSseResponse(
+          request.signal,
+          async ({ sendEvent, sendProgress }) => {
+            sendProgress(`Generating node check for "${d.node.label}"...`);
+            const { content, model } = await callAiChatStream({
+              userId: user.id,
+              tier: "fast",
+              jsonMode: true,
+              think: false,
+              temperature: 0.35,
+              maxTokens: 1400,
+              logFeature: "mindmap_node_quiz",
+              signal: request.signal,
+              messages: quizMessages,
+              onToken: (tok) => sendEvent("token", { text: tok }),
+              onThinking: (th) => sendEvent("thinking", { text: th }),
+            });
+            const quiz = parseAndValidateNodeQuiz(content, d.node);
+            sendEvent("done", { quiz, model });
+          },
+        );
+      }
 
       const { content, model } = await callAiChat({
         userId: user.id,
@@ -233,10 +391,7 @@ export async function POST(request: NextRequest) {
         maxTokens: 1400,
         logFeature: "mindmap_node_quiz",
         signal: request.signal,
-        messages: [
-          { role: "system", content: prompt.system },
-          { role: "user", content: prompt.user },
-        ],
+        messages: quizMessages,
       });
 
       const quiz = parseAndValidateNodeQuiz(content, d.node);
@@ -272,6 +427,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const aiConfig = await getUserAiConfig(user.id);
+      const budgets = computeAiBudgets(aiConfig.contextWindow, aiConfig.model);
       const resolvedSubjectId = d.subjectId ?? savedExisting?.subjectId ?? null;
       const courseCtx = await buildCourseStudyContext({
         userId: user.id,
@@ -279,7 +436,7 @@ export async function POST(request: NextRequest) {
         subjectId: resolvedSubjectId,
         moduleId: savedExisting?.moduleId ?? null,
         topicId: savedExisting?.topicId ?? null,
-        maxMaterialChars: 6000,
+        maxMaterialChars: Math.min(6000, budgets.tutorMaterialChars),
         disableAutoScope: !resolvedSubjectId,
       });
 
@@ -289,6 +446,86 @@ export async function POST(request: NextRequest) {
         focusPrompt: d.focusPrompt,
         materialExcerpts: courseCtx.materialExcerpts,
       });
+      const expandMessages = [
+        { role: "system" as const, content: prompt.system },
+        { role: "user" as const, content: prompt.user },
+      ];
+
+      if (allowBrowserRelay && isLocalLlmBaseUrl(aiConfig.baseUrl)) {
+        return NextResponse.json({
+          relay: true,
+          commitAction: "commit_expand",
+          aiConfig: {
+            baseUrl: aiConfig.baseUrl,
+            model: aiConfig.model,
+            contextWindow: budgets.contextWindow,
+            timeoutSeconds: aiConfig.timeoutSeconds,
+            temperature: 0.35,
+          },
+          relayRequest: {
+            messages: expandMessages,
+            think: false,
+            temperature: 0.35,
+            maxTokens: 1800,
+            jsonMode: true,
+          },
+          commitContext: {
+            mindmapId: savedExisting?.id || d.mindmapId || null,
+            graph: baseGraph,
+            nodeId: targetNode.id,
+          },
+        });
+      }
+
+      if (streamMode) {
+        return createKeepaliveSseResponse(
+          request.signal,
+          async ({ sendEvent, sendProgress }) => {
+            sendProgress(`Expanding "${targetNode.label}"...`);
+            const { content, model } = await callAiChatStream({
+              userId: user.id,
+              tier: "primary",
+              jsonMode: true,
+              think: false,
+              temperature: 0.35,
+              maxTokens: 1800,
+              logFeature: "mindmap_expand",
+              signal: request.signal,
+              messages: expandMessages,
+              onToken: (tok) => sendEvent("token", { text: tok }),
+              onThinking: (th) => sendEvent("thinking", { text: th }),
+            });
+
+            const expansion = parseAndValidateExpansion(
+              content,
+              baseGraph,
+              targetNode.id,
+            );
+            const updatedGraph = MindmapGraphSchema.parse({
+              ...baseGraph,
+              nodes: [...baseGraph.nodes, ...expansion.nodes],
+              edges: [...baseGraph.edges, ...expansion.edges],
+            });
+
+            let savedMindmap: SavedMindmap | null = null;
+            if (savedExisting) {
+              savedMindmap = await saveUserMindmap(user.id, {
+                ...savedExisting,
+                graph: updatedGraph,
+                model,
+              });
+            }
+
+            sendEvent("done", {
+              graph: updatedGraph,
+              mindmap: savedMindmap,
+              addedNodes: expansion.nodes,
+              addedEdges: expansion.edges,
+              model,
+            });
+          },
+        );
+      }
 
       const { content, model } = await callAiChat({
         userId: user.id,
@@ -299,10 +536,7 @@ export async function POST(request: NextRequest) {
         maxTokens: 1800,
         logFeature: "mindmap_expand",
         signal: request.signal,
-        messages: [
-          { role: "system", content: prompt.system },
-          { role: "user", content: prompt.user },
-        ],
+        messages: expandMessages,
       });
 
       const expansion = parseAndValidateExpansion(content, baseGraph, targetNode.id);
@@ -368,7 +602,7 @@ export async function POST(request: NextRequest) {
       ensureActiveTerm(user.id),
       getUserAiConfig(user.id),
     ]);
-    const budgets = computeAiBudgets(aiConfig.contextWindow);
+    const budgets = computeAiBudgets(aiConfig.contextWindow, aiConfig.model);
 
     // Load explicit selected notes if provided
     const selectedNotes =
@@ -437,6 +671,7 @@ export async function POST(request: NextRequest) {
 
     const hasSubjectNotes =
       courseCtx.notesInventory.length > 0 || selectedNotes.length > 0;
+    const useNoteTools = hasSubjectNotes && budgets.profile.supportsTools;
 
     const prompt = buildMindmapGenerationPrompt({
       sourceMode: d.sourceMode,
@@ -448,10 +683,11 @@ export async function POST(request: NextRequest) {
       syllabusContext: courseCtx.syllabusContext,
       materialExcerpts: combinedExcerpts,
       notesInventorySummary,
-      hasNoteTools: hasSubjectNotes,
+      hasNoteTools: useNoteTools,
+      maxNodesCap: budgets.profile.recommendedMindmapNodes,
     });
 
-    const noteToolExecutor = hasSubjectNotes
+    const noteToolExecutor = useNoteTools
       ? createNoteToolExecutor({
           userId: user.id,
           termId: activeTerm.id,
@@ -467,6 +703,134 @@ export async function POST(request: NextRequest) {
       { role: "user" as const, content: prompt.user },
     ];
 
+    const fallbackTitle =
+      courseCtx.topic?.name ||
+      courseCtx.module?.name ||
+      selectedNotes[0]?.title ||
+      conceptPrompt ||
+      courseCtx.subject?.name ||
+      "Study Mindmap";
+
+    if (allowBrowserRelay && isLocalLlmBaseUrl(aiConfig.baseUrl)) {
+      return NextResponse.json({
+        relay: true,
+        commitAction: "commit_generate",
+        aiConfig: {
+          baseUrl: aiConfig.baseUrl,
+          model: aiConfig.model,
+          contextWindow: budgets.contextWindow,
+          timeoutSeconds: aiConfig.timeoutSeconds,
+          temperature: 0.3,
+        },
+        relayRequest: {
+          messages,
+          ...(noteToolExecutor ? { tools: NOTE_READER_TOOLS } : {}),
+          termId: activeTerm.id,
+          subjectId: courseCtx.subject?.id || inferredSubjectId,
+          think: false,
+          temperature: 0.3,
+          maxTokens,
+          maxToolRounds: Math.min(2, Math.max(1, budgets.maxToolRounds)),
+          jsonMode: true,
+        },
+        commitContext: {
+          fallbackTitle,
+          sourceMode: d.sourceMode,
+          subjectId: courseCtx.subject?.id || inferredSubjectId,
+          subjectName: courseCtx.subject?.name || null,
+          moduleId: courseCtx.module?.id || d.moduleId || null,
+          topicId: courseCtx.topic?.id || d.topicId || null,
+          noteIds: cleanNoteIds,
+          conceptPrompt,
+          layout: d.layout,
+        },
+      });
+    }
+
+    if (streamMode) {
+      return createKeepaliveSseResponse(
+        request.signal,
+        async ({ sendEvent, sendProgress }) => {
+          sendProgress(`Generating mindmap for "${fallbackTitle}"...`);
+          const aiRes = await callAiChatStream({
+            userId: user.id,
+            tier: "primary",
+            jsonMode: true,
+            think: false,
+            temperature: 0.3,
+            maxTokens,
+            logFeature: "mindmap_generate",
+            signal: request.signal,
+            messages,
+            onToken: (tok) => sendEvent("token", { text: tok }),
+            onThinking: (th) => sendEvent("thinking", { text: th }),
+            ...(noteToolExecutor
+              ? {
+                  tools: NOTE_READER_TOOLS,
+                  onToolCall: async (name, argsJson) => {
+                    sendProgress(`Inspecting course notes (${name})...`);
+                    return noteToolExecutor.execute(name, argsJson);
+                  },
+                  maxToolRounds: Math.min(2, Math.max(1, budgets.maxToolRounds)),
+                  onToolsUnsupported: async () => messages,
+                }
+              : {}),
+          });
+
+          let graph: MindmapGraph;
+          try {
+            graph = parseAndValidateMindmap(aiRes.content, fallbackTitle);
+          } catch (firstErr) {
+            sendProgress("Repairing mindmap JSON structure...");
+            const repairRes = await callAiChatStream({
+              userId: user.id,
+              tier: "fast",
+              jsonMode: true,
+              think: false,
+              temperature: 0.1,
+              maxTokens,
+              logFeature: "mindmap_repair",
+              signal: request.signal,
+              onToken: () => {},
+              messages: [
+                {
+                  role: "system",
+                  content:
+                    "Fix the malformed JSON below so it is a single valid JSON object matching the mindmap schema (title, rootId, nodes[{id,label,summary,formula,codeSnippet,examTip,importance,parentId}], edges[{id,source,target,label,kind}]). Return ONLY valid JSON.",
+                },
+                {
+                  role: "user",
+                  content: `Parse error: ${firstErr instanceof Error ? firstErr.message : "Invalid JSON"}\n\nRaw output to repair:\n${aiRes.content.slice(0, 14000)}`,
+                },
+              ],
+            });
+            graph = parseAndValidateMindmap(repairRes.content, fallbackTitle);
+          }
+
+          const nowIso = new Date().toISOString();
+          const id = `mm-${crypto.randomUUID().slice(0, 12)}`;
+          const savedMindmap = await saveUserMindmap(user.id, {
+            id,
+            title: graph.title,
+            sourceMode: d.sourceMode,
+            subjectId: courseCtx.subject?.id || inferredSubjectId,
+            subjectName: courseCtx.subject?.name || null,
+            moduleId: courseCtx.module?.id || d.moduleId || null,
+            topicId: courseCtx.topic?.id || d.topicId || null,
+            noteIds: cleanNoteIds,
+            prompt: conceptPrompt,
+            layout: d.layout,
+            model: aiRes.model,
+            graph,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          sendEvent("done", { mindmap: savedMindmap, model: aiRes.model });
+        },
+      );
+    }
+
     const aiRes = await callAiChat({
       userId: user.id,
       tier: "primary",
@@ -481,19 +845,11 @@ export async function POST(request: NextRequest) {
         ? {
             tools: NOTE_READER_TOOLS,
             onToolCall: noteToolExecutor.execute,
-            maxToolRounds: 2,
+            maxToolRounds: Math.min(2, Math.max(1, budgets.maxToolRounds)),
             onToolsUnsupported: async () => messages,
           }
         : {}),
     });
-
-    const fallbackTitle =
-      courseCtx.topic?.name ||
-      courseCtx.module?.name ||
-      selectedNotes[0]?.title ||
-      conceptPrompt ||
-      courseCtx.subject?.name ||
-      "Study Mindmap";
 
     let graph: MindmapGraph;
     try {

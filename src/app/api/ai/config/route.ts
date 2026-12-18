@@ -5,6 +5,10 @@ import { getApiUser } from "@/lib/session";
 import { callAiChat, getUserAiConfig } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
 import {
+  parseOllamaShowResponse,
+  type ModelMetadata,
+} from "@/lib/model-capabilities";
+import {
   BUILTIN_AI_PRESETS,
   getProviderKeyFromBaseUrl,
   isCloudProviderUrl,
@@ -515,7 +519,8 @@ export async function POST(request: NextRequest) {
         models?: Array<{ name?: string; id?: string; context_length?: number }>;
       };
 
-      const modelMeta: Record<string, { contextWindow?: number }> = {};
+      const isOllama = /11434|ollama/i.test(baseUrl);
+      const modelMeta: Record<string, ModelMetadata> = {};
       const models: string[] = [];
 
       for (const m of data.data || []) {
@@ -523,7 +528,7 @@ export async function POST(request: NextRequest) {
         models.push(m.id);
         const ctx =
           m.context_length || m.max_model_len || m.meta?.n_ctx_train;
-        if (typeof ctx === "number" && ctx >= 4096) {
+        if (typeof ctx === "number" && ctx >= 2048) {
           modelMeta[m.id] = { contextWindow: ctx };
         }
       }
@@ -532,10 +537,34 @@ export async function POST(request: NextRequest) {
           const id = m.id || m.name || "";
           if (!id) continue;
           models.push(id);
-          if (typeof m.context_length === "number" && m.context_length >= 4096) {
+          if (typeof m.context_length === "number" && m.context_length >= 2048) {
             modelMeta[id] = { contextWindow: m.context_length };
           }
         }
+      }
+
+      if (isOllama && models.length > 0) {
+        const ollamaRoot = baseUrl.replace(/\/v1\/?$/i, "");
+        await Promise.all(
+          models.slice(0, 16).map(async (id) => {
+            try {
+              const showRes = await fetch(`${ollamaRoot}/api/show`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ model: id }),
+                signal: AbortSignal.timeout(4000),
+              });
+              if (!showRes.ok) return;
+              const showJson = (await showRes.json()) as Record<string, unknown>;
+              const parsedMeta = parseOllamaShowResponse(showJson);
+              if (Object.keys(parsedMeta).length > 0) {
+                modelMeta[id] = { ...(modelMeta[id] || {}), ...parsedMeta };
+              }
+            } catch {
+              // Non-fatal Ollama metadata fetch
+            }
+          }),
+        );
       }
 
       return NextResponse.json({ models, modelMeta });

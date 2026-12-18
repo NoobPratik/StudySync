@@ -68,6 +68,9 @@ import {
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
+import { LocalLlmRelayError } from "@/lib/local-llm-relay";
+import { safeReadJsonResponse } from "@/lib/sse-client";
+import { postWithStreamOrRelay } from "@/lib/stream-or-relay-client";
 import { cn, formatDate } from "@/lib/utils";
 import {
   exportMindmapToMermaid,
@@ -766,9 +769,21 @@ export function MindmapStudio() {
           fetch("/api/ai/mindmap"),
         ]);
         const [subJson, noteJson, mmJson] = await Promise.all([
-          subRes.ok ? subRes.json() : { subjects: [] },
-          noteRes.ok ? noteRes.json() : { notes: [] },
-          mmRes.ok ? mmRes.json() : { mindmaps: [] },
+          subRes.ok
+            ? safeReadJsonResponse<{ subjects?: SubjectOption[] }>(subRes).catch(() => ({
+                subjects: [],
+              }))
+            : { subjects: [] },
+          noteRes.ok
+            ? safeReadJsonResponse<{ notes?: NoteOption[] }>(noteRes).catch(() => ({
+                notes: [],
+              }))
+            : { notes: [] },
+          mmRes.ok
+            ? safeReadJsonResponse<{ mindmaps?: SavedMindmap[] }>(mmRes).catch(() => ({
+                mindmaps: [],
+              }))
+            : { mindmaps: [] },
         ]);
 
         if (!active) return;
@@ -984,11 +999,13 @@ export function MindmapStudio() {
     setGenerating(true);
 
     try {
-      const res = await fetch("/api/ai/mindmap", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+      const data = await postWithStreamOrRelay<{
+        mindmap: SavedMindmap;
+        model?: string | null;
+      }>({
+        url: "/api/ai/mindmap",
         signal: controller.signal,
-        body: JSON.stringify({
+        body: {
           action: "generate",
           sourceMode,
           subjectId:
@@ -1009,13 +1026,8 @@ export function MindmapStudio() {
           conceptPrompt: conceptPrompt.trim() || null,
           depth,
           layout: layoutMode,
-        }),
+        },
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to generate mindmap");
-      }
 
       const created: SavedMindmap = data.mindmap;
       setActiveMindmap(created);
@@ -1035,6 +1047,10 @@ export function MindmapStudio() {
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         toast.info("Mindmap generation stopped");
+      } else if (err instanceof LocalLlmRelayError && err.info.isCorsOrNetwork) {
+        toast.error(err.message, {
+          description: err.info.hints[0] || "Check Ollama/local server CORS settings in Settings -> AI Engine.",
+        });
       } else {
         toast.error(
           err instanceof Error ? err.message : "Failed to generate mindmap",
@@ -1055,22 +1071,21 @@ export function MindmapStudio() {
 
     setExpandingNodeId(node.id);
     try {
-      const res = await fetch("/api/ai/mindmap", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postWithStreamOrRelay<{
+        graph: MindmapGraph;
+        mindmap?: SavedMindmap | null;
+        addedNodes?: MindmapNode[];
+      }>({
+        url: "/api/ai/mindmap",
+        body: {
           action: "expand",
           mindmapId: activeMindmap?.id || null,
           graph,
           nodeId: node.id,
           focusPrompt: expandFocus.trim() || null,
           subjectId: activeMindmap?.subjectId || selectedSubjectId || null,
-        }),
+        },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to expand branch");
-      }
 
       const nextGraph: MindmapGraph = data.graph;
       setGraph(nextGraph);
@@ -1083,8 +1098,8 @@ export function MindmapStudio() {
       if (data.mindmap) {
         setActiveMindmap(data.mindmap);
         setSavedMindmaps((prev) => [
-          data.mindmap,
-          ...prev.filter((m) => m.id !== data.mindmap.id),
+          data.mindmap!,
+          ...prev.filter((m) => m.id !== data.mindmap!.id),
         ]);
       }
       toast.success(
@@ -1121,21 +1136,16 @@ export function MindmapStudio() {
       .slice(0, 8);
 
     try {
-      const res = await fetch("/api/ai/mindmap", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postWithStreamOrRelay<{ quiz: MindmapNodeQuiz }>({
+        url: "/api/ai/mindmap",
+        body: {
           action: "quiz",
           graphTitle: graph.title,
           node,
           parentLabel: parentNode?.label || null,
           siblingLabels,
-        }),
+        },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to generate node quiz");
-      }
       setNodeQuiz(data.quiz);
     } catch (err) {
       toast.error(

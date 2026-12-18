@@ -1,3 +1,44 @@
+export async function safeReadJsonResponse<T = Record<string, unknown>>(
+  res: Response,
+): Promise<T> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+
+  if (
+    trimmed.startsWith("<!DOCTYPE") ||
+    trimmed.startsWith("<html") ||
+    trimmed.startsWith("<HTML") ||
+    (trimmed.startsWith("<") && !contentType.includes("application/json"))
+  ) {
+    const titleMatch = trimmed.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const title = titleMatch?.[1]?.trim();
+    if (res.status === 524 || res.status === 504 || /524|504|timeout/i.test(title || "")) {
+      throw new Error(
+        `Request timed out at proxy (HTTP ${res.status}${title ? `: ${title}` : ""}). Try again with streaming enabled or a faster/smaller model.`,
+      );
+    }
+    throw new Error(
+      `Server returned an HTML error page instead of JSON (HTTP ${res.status}${title ? ` — ${title}` : ""}).`,
+    );
+  }
+
+  if (!trimmed) {
+    if (!res.ok) {
+      throw new Error(`Request failed with HTTP ${res.status} (empty response)`);
+    }
+    return {} as T;
+  }
+
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(
+      `Invalid JSON response (HTTP ${res.status}): ${trimmed.slice(0, 140)}`,
+    );
+  }
+}
+
 export async function readSseStream<
   TMeta = Record<string, unknown>,
   TDone = Record<string, unknown>,

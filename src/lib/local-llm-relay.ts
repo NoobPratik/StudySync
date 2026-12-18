@@ -1,3 +1,10 @@
+import {
+  computeDynamicAiBudgets,
+  parseOllamaShowResponse,
+  scaleTokensForProfile,
+  type ModelMetadata,
+} from "./model-capabilities";
+
 export interface RelayToolDefinition {
   type: "function";
   function: {
@@ -406,7 +413,7 @@ export async function fetchBrowserLocalModels(options: {
   timeoutMs?: number;
 }): Promise<{
   models: string[];
-  modelMeta: Record<string, { contextWindow?: number }>;
+  modelMeta: Record<string, ModelMetadata>;
 }> {
   const fetchBase = normalizeLocalFetchBaseUrl(options.baseUrl);
   const isOllama = isOllamaBaseUrl(fetchBase);
@@ -419,8 +426,8 @@ export async function fetchBrowserLocalModels(options: {
   }
 
   try {
-    let models: string[] = [];
-    const modelMeta: Record<string, { contextWindow?: number }> = {};
+    const models: string[] = [];
+    const modelMeta: Record<string, ModelMetadata> = {};
 
     try {
       const res = await fetch(`${fetchBase}/models`, {
@@ -444,7 +451,7 @@ export async function fetchBrowserLocalModels(options: {
           models.push(m.id);
           const ctx =
             m.context_length || m.max_model_len || m.meta?.n_ctx_train;
-          if (typeof ctx === "number" && ctx >= 4096) {
+          if (typeof ctx === "number" && ctx >= 2048) {
             modelMeta[m.id] = { contextWindow: ctx };
           }
         }
@@ -455,7 +462,7 @@ export async function fetchBrowserLocalModels(options: {
             models.push(id);
             if (
               typeof m.context_length === "number" &&
-              m.context_length >= 4096
+              m.context_length >= 2048
             ) {
               modelMeta[id] = { contextWindow: m.context_length };
             }
@@ -475,11 +482,48 @@ export async function fetchBrowserLocalModels(options: {
         throw new Error(`HTTP ${tagsRes.status} from Ollama /api/tags`);
       }
       const tagsJson = (await tagsRes.json()) as {
-        models?: Array<{ name?: string; model?: string }>;
+        models?: Array<{
+          name?: string;
+          model?: string;
+          details?: { parameter_size?: string; family?: string };
+        }>;
       };
-      models = (tagsJson.models || [])
-        .map((m) => m.name || m.model || "")
-        .filter(Boolean);
+      for (const m of tagsJson.models || []) {
+        const id = m.name || m.model || "";
+        if (!id) continue;
+        models.push(id);
+        if (m.details?.parameter_size || m.details?.family) {
+          modelMeta[id] = {
+            ...(modelMeta[id] || {}),
+            ...(m.details.parameter_size ? { parameterSize: m.details.parameter_size } : {}),
+            ...(m.details.family ? { family: m.details.family } : {}),
+          };
+        }
+      }
+    }
+
+    if (isOllama && models.length > 0) {
+      const ollamaRoot = getOllamaRootUrl(fetchBase);
+      await Promise.all(
+        models.slice(0, 16).map(async (id) => {
+          try {
+            const showRes = await fetch(`${ollamaRoot}/api/show`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model: id }),
+              signal: AbortSignal.timeout(4000),
+            });
+            if (!showRes.ok) return;
+            const showJson = (await showRes.json()) as Record<string, unknown>;
+            const parsedMeta = parseOllamaShowResponse(showJson);
+            if (Object.keys(parsedMeta).length > 0) {
+              modelMeta[id] = { ...(modelMeta[id] || {}), ...parsedMeta };
+            }
+          } catch {
+            // Non-fatal metadata lookup
+          }
+        }),
+      );
     }
 
     return { models, modelMeta };
@@ -499,7 +543,7 @@ export async function testBrowserLocalLlmConnection(options: {
   ok: boolean;
   latencyMs: number;
   models: string[];
-  modelMeta: Record<string, { contextWindow?: number }>;
+  modelMeta: Record<string, ModelMetadata>;
   resolvedModel?: string;
   reply?: string;
   error?: string;
@@ -514,7 +558,7 @@ export async function testBrowserLocalLlmConnection(options: {
   );
 
   let discoveredModels: string[] = [];
-  let modelMeta: Record<string, { contextWindow?: number }> = {};
+  let modelMeta: Record<string, ModelMetadata> = {};
 
   try {
     const listed = await fetchBrowserLocalModels({
@@ -697,6 +741,8 @@ export interface LocalLlmRelayOptions {
   repeatPenalty?: number;
   maxTokens?: number;
   maxThinkingChars?: number;
+  contextWindow?: number;
+  jsonMode?: boolean;
   timeoutSeconds?: number;
   maxToolRounds?: number;
   termId?: string;
@@ -729,12 +775,17 @@ export async function runLocalLlmChatRelay(
   const isOllama = isOllamaBaseUrl(fetchBase);
   const timeoutMs =
     Math.max(30, Math.min(900, options.timeoutSeconds ?? 300)) * 1000;
+  const budgets = computeDynamicAiBudgets(
+    options.contextWindow ?? 32768,
+    options.model,
+  );
+  const effectiveMaxTokens = scaleTokensForProfile(options.maxTokens, budgets);
 
   const effectiveMaxThinkingChars = options.maxThinkingChars
-    ? Math.max(options.maxThinkingChars, 20000)
+    ? Math.min(options.maxThinkingChars, budgets.profile.maxThinkingCharsCap)
     : options.think === false
-      ? 4000
-      : undefined;
+      ? Math.min(4000, budgets.profile.maxThinkingCharsCap)
+      : budgets.maxThinkingChars;
 
   const preparedMessages: RelayChatMessage[] =
     options.think === false && !isOllama
@@ -782,8 +833,12 @@ export async function runLocalLlmChatRelay(
   };
 
   let currentMessages = [...preparedMessages];
-  let toolsAllowed = Boolean(options.tools?.length);
-  const maxToolRounds = toolsAllowed ? (options.maxToolRounds ?? 5) : 0;
+  let toolsAllowed = Boolean(
+    options.tools?.length && budgets.profile.supportsTools,
+  );
+  const maxToolRounds = toolsAllowed
+    ? Math.min(options.maxToolRounds ?? 5, Math.max(1, budgets.maxToolRounds))
+    : 0;
   let fullContent = "";
   let fullThinking = "";
   let resolvedModel = options.model;
@@ -807,7 +862,9 @@ export async function runLocalLlmChatRelay(
         stream: true,
         think: false,
         ...(offerTools ? { tools: options.tools } : {}),
+        ...(options.jsonMode ? { format: "json" } : {}),
         options: {
+          num_ctx: budgets.contextWindow,
           temperature: options.temperature ?? 0.4,
           ...(options.topP !== undefined ? { top_p: options.topP } : {}),
           ...(options.repeatPenalty !== undefined
@@ -816,7 +873,7 @@ export async function runLocalLlmChatRelay(
           ...(options.presencePenalty !== undefined
             ? { presence_penalty: options.presencePenalty }
             : {}),
-          ...(options.maxTokens ? { num_predict: options.maxTokens } : {}),
+          ...(effectiveMaxTokens ? { num_predict: effectiveMaxTokens } : {}),
         },
       });
 
@@ -1002,7 +1059,8 @@ export async function runLocalLlmChatRelay(
             }
           : {}),
         stream: true,
-        ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+        ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
+        ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
         ...(offerTools ? { tools: options.tools, tool_choice: "auto" } : {}),
       };
 
@@ -1027,6 +1085,7 @@ export async function runLocalLlmChatRelay(
           }
           delete bodyObj.tools;
           delete bodyObj.tool_choice;
+          delete bodyObj.response_format;
           delete bodyObj.repeat_penalty;
           delete bodyObj.presence_penalty;
           delete bodyObj.reasoning_effort;

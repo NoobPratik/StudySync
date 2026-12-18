@@ -18,6 +18,11 @@ import {
   type AiPreset,
 } from "./ai-presets";
 import { cleanExtractedDocumentText } from "./text-sanitize";
+import {
+  computeDynamicAiBudgets,
+  scaleTokensForProfile,
+  type DynamicAiBudgets,
+} from "./model-capabilities";
 import type { AiToolCall, AiToolDefinition } from "./note-tools";
 
 const UPLOAD_ROOT = path.resolve(
@@ -157,51 +162,17 @@ export interface AiConfigData {
   debugMode: boolean;
 }
 
-export interface DynamicAiBudgets {
-  contextWindow: number;
-  scale: number;
-  tutorMaterialChars: number;
-  tutorHistoryChars: number;
-  tutorHistoryMaxMessages: number;
-  assignmentMaterialChars: number;
-  flashcardNotesChars: number;
-  mockExamNotesChars: number;
-  mockExamSampleChars: number;
-  extractChunkChars: number;
-  extractMaxChunks: number;
-  whatsappChars: number;
-  maxThinkingChars: number;
-  outputScale: number;
-}
-
-function clampNum(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(v)));
-}
+export type { DynamicAiBudgets };
 
 /**
  * Scales all context, chunking, and generation token budgets dynamically
- * based on the user's configured model contextWindow (default 32K = 1.0x).
+ * based on the user's configured model contextWindow and detected model tier.
  */
-export function computeAiBudgets(contextWindow = 32768): DynamicAiBudgets {
-  const safeWindow = clampNum(contextWindow || 32768, 8192, 1048576);
-  const scale = safeWindow / 32768;
-
-  return {
-    contextWindow: safeWindow,
-    scale,
-    tutorMaterialChars: clampNum(12000 * scale, 5000, 48000),
-    tutorHistoryChars: clampNum(18000 * scale, 8000, 72000),
-    tutorHistoryMaxMessages: clampNum(24 * Math.min(scale, 2.5), 12, 60),
-    assignmentMaterialChars: clampNum(12000 * scale, 5000, 48000),
-    flashcardNotesChars: clampNum(9000 * scale, 4000, 36000),
-    mockExamNotesChars: clampNum(11000 * scale, 4500, 40000),
-    mockExamSampleChars: clampNum(9000 * scale, 4000, 36000),
-    extractChunkChars: clampNum(6200 * Math.min(scale, 2.5), 4000, 15500),
-    extractMaxChunks: clampNum(8 / Math.min(scale, 1.5), 4, 10),
-    whatsappChars: clampNum(14000 * Math.min(scale, 3.0), 7000, 42000),
-    maxThinkingChars: clampNum(20000 * Math.min(scale, 2.5), 12000, 50000),
-    outputScale: Math.min(2.0, Math.max(0.8, Math.sqrt(scale))),
-  };
+export function computeAiBudgets(
+  contextWindow = 32768,
+  modelName = "",
+): DynamicAiBudgets {
+  return computeDynamicAiBudgets(contextWindow, modelName);
 }
 
 function summarizeMessageForCompaction(
@@ -543,10 +514,8 @@ export async function callAiChat(options: {
   const endpoint = `${cfg.baseUrl}/chat/completions`;
   const timeoutMs = Math.max(30, Math.min(900, cfg.timeoutSeconds)) * 1000;
   const isOllama = /11434|ollama/i.test(cfg.baseUrl);
-  const budgets = computeAiBudgets(cfg.contextWindow);
-  const effectiveMaxTokens = options.maxTokens
-    ? Math.max(128, Math.round(options.maxTokens * budgets.outputScale))
-    : undefined;
+  const budgets = computeAiBudgets(cfg.contextWindow, selectedModel);
+  const effectiveMaxTokens = scaleTokensForProfile(options.maxTokens, budgets);
   const promptText = formatMessagesForLog(options.messages);
 
   const saveLog = async (res: {
@@ -572,8 +541,20 @@ export async function callAiChat(options: {
 
   try {
     let currentMessages = [...options.messages];
-    let toolsAllowed = Boolean(options.tools?.length && options.onToolCall);
-    const maxRounds = toolsAllowed ? (options.maxToolRounds ?? 4) : 0;
+    let toolsAllowed = Boolean(
+      options.tools?.length && options.onToolCall && budgets.profile.supportsTools,
+    );
+    if (
+      options.tools?.length &&
+      !budgets.profile.supportsTools &&
+      options.onToolsUnsupported
+    ) {
+      const fallbackMsgs = await options.onToolsUnsupported();
+      if (fallbackMsgs) currentMessages = fallbackMsgs;
+    }
+    const maxRounds = toolsAllowed
+      ? Math.min(options.maxToolRounds ?? 4, Math.max(1, budgets.maxToolRounds))
+      : 0;
     let combinedThinking = "";
     let combinedContent = "";
     let resolvedModel = selectedModel;
@@ -597,6 +578,7 @@ export async function callAiChat(options: {
           ...(offerTools ? { tools: options.tools } : {}),
           ...(options.jsonMode ? { format: "json" } : {}),
           options: {
+            num_ctx: budgets.contextWindow,
             temperature: options.temperature ?? cfg.temperature,
             ...(options.topP !== undefined ? { top_p: options.topP } : {}),
             ...(options.repeatPenalty !== undefined
@@ -919,15 +901,13 @@ export async function callAiChatStream(options: {
   const endpoint = `${cfg.baseUrl}/chat/completions`;
   const timeoutMs = Math.max(30, Math.min(900, cfg.timeoutSeconds)) * 1000;
   const isOllama = /11434|ollama/i.test(cfg.baseUrl);
-  const budgets = computeAiBudgets(cfg.contextWindow);
-  const effectiveMaxTokens = options.maxTokens
-    ? Math.max(128, Math.round(options.maxTokens * budgets.outputScale))
-    : undefined;
+  const budgets = computeAiBudgets(cfg.contextWindow, selectedModel);
+  const effectiveMaxTokens = scaleTokensForProfile(options.maxTokens, budgets);
   const effectiveMaxThinkingChars = options.maxThinkingChars
-    ? Math.max(options.maxThinkingChars, budgets.maxThinkingChars)
+    ? Math.min(options.maxThinkingChars, budgets.profile.maxThinkingCharsCap)
     : options.think === false
-      ? 4000
-      : undefined;
+      ? Math.min(4000, budgets.profile.maxThinkingCharsCap)
+      : budgets.maxThinkingChars;
 
   const preparedMessages: ChatMessageInput[] =
     options.think === false && !isOllama
@@ -975,8 +955,20 @@ export async function callAiChatStream(options: {
   };
 
   let currentMessages = [...preparedMessages];
-  let toolsAllowed = Boolean(options.tools?.length && options.onToolCall);
-  const maxToolRounds = toolsAllowed ? (options.maxToolRounds ?? 4) : 0;
+  let toolsAllowed = Boolean(
+    options.tools?.length && options.onToolCall && budgets.profile.supportsTools,
+  );
+  if (
+    options.tools?.length &&
+    !budgets.profile.supportsTools &&
+    options.onToolsUnsupported
+  ) {
+    const fallbackMsgs = await options.onToolsUnsupported();
+    if (fallbackMsgs) currentMessages = fallbackMsgs;
+  }
+  const maxToolRounds = toolsAllowed
+    ? Math.min(options.maxToolRounds ?? 4, Math.max(1, budgets.maxToolRounds))
+    : 0;
   let fullContent = "";
   let fullThinking = "";
   let resolvedModel = selectedModel;
@@ -1001,6 +993,7 @@ export async function callAiChatStream(options: {
         ...(offerTools ? { tools: options.tools } : {}),
         ...(options.jsonMode ? { format: "json" } : {}),
         options: {
+          num_ctx: budgets.contextWindow,
           temperature: options.temperature ?? cfg.temperature,
           ...(options.topP !== undefined ? { top_p: options.topP } : {}),
           ...(options.repeatPenalty !== undefined
@@ -1864,7 +1857,8 @@ export async function buildSmartTutorContext(options: {
       getUserAiConfig(userId),
     ]);
   const maxNoteChars =
-    explicitMaxNoteChars ?? computeAiBudgets(aiConfig.contextWindow).tutorMaterialChars;
+    explicitMaxNoteChars ??
+    computeAiBudgets(aiConfig.contextWindow, aiConfig.model).tutorMaterialChars;
 
   // Score subjects automatically against user query
   const scoredSubjects = subjects.map((s) => {
@@ -2684,7 +2678,8 @@ export async function buildCourseStudyContext(options: {
     getUserAiConfig(userId),
   ]);
   const maxMaterialChars =
-    explicitMaxMaterialChars ?? computeAiBudgets(aiConfig.contextWindow).tutorMaterialChars;
+    explicitMaxMaterialChars ??
+    computeAiBudgets(aiConfig.contextWindow, aiConfig.model).tutorMaterialChars;
 
   // Resolve target topic/module/subject cleanly (explicit IDs take top priority)
   let activeSubject =

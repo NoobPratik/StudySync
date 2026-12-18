@@ -37,6 +37,7 @@ import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
+import { safeReadJsonResponse } from "@/lib/sse-client";
 import { PyqUploadDialog } from "./pyq-upload-dialog";
 import type {
   PatternPracticeSet,
@@ -188,13 +189,14 @@ export function PatternsStudio() {
               replaceExisting,
             }),
           });
-          const json = await res.json();
-          if (!res.ok) throw new Error(json.error || "Pattern extraction failed");
-          return json as {
+          const json = await safeReadJsonResponse<{
             createdCount: number;
             mergedCount: number;
             papersAnalyzed: number;
-          };
+            error?: string;
+          }>(res);
+          if (!res.ok) throw new Error(json.error || "Pattern extraction failed");
+          return json;
         },
         onComplete: (res) => {
           toast.success(
@@ -228,7 +230,10 @@ export function PatternsStudio() {
           difficulty: diff,
         }),
       });
-      const json = await res.json();
+      const json = await safeReadJsonResponse<{
+        practiceSet: PatternPracticeSet;
+        error?: string;
+      }>(res);
       if (!res.ok)
         throw new Error(json.error || "Could not generate practice problems");
       setActivePracticeSet(json.practiceSet);

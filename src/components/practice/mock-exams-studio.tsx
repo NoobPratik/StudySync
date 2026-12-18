@@ -38,6 +38,8 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
+import { safeReadJsonResponse } from "@/lib/sse-client";
+import { postWithStreamOrRelay } from "@/lib/stream-or-relay-client";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-timer";
 import { useAiStatus } from "@/hooks/use-ai-status";
 import { formatDuration } from "@/lib/utils";
@@ -101,15 +103,22 @@ export function MockExamsStudio() {
         fetch("/api/mock-exams"),
       ]);
       if (sRes.ok) {
-        const subs: Subject[] = (await sRes.json()).subjects || [];
+        const subs: Subject[] =
+          (await safeReadJsonResponse<{ subjects?: Subject[] }>(sRes)).subjects || [];
         setSubjects(subs);
         if (subs.length > 0) {
           setExSubjectId((prev) => prev || subs[0].id);
         }
       }
-      if (pRes.ok) setSamplePapers((await pRes.json()).samplePapers || []);
+      if (pRes.ok) {
+        setSamplePapers(
+          (await safeReadJsonResponse<{ samplePapers?: SamplePaper[] }>(pRes))
+            .samplePapers || [],
+        );
+      }
       if (eRes.ok) {
-        const exams: MockExam[] = (await eRes.json()).mockExams || [];
+        const exams: MockExam[] =
+          (await safeReadJsonResponse<{ mockExams?: MockExam[] }>(eRes)).mockExams || [];
         setMockExams(exams);
         if (!autoOpenedExamRef.current && typeof window !== "undefined") {
           const attemptId = new URLSearchParams(window.location.search).get(
@@ -141,7 +150,8 @@ export function MockExamsStudio() {
       .then(async ([sRes, pRes, eRes]) => {
         if (!active) return;
         if (sRes.ok) {
-          const subs: Subject[] = (await sRes.json()).subjects || [];
+          const subs: Subject[] =
+            (await safeReadJsonResponse<{ subjects?: Subject[] }>(sRes)).subjects || [];
           if (active) {
             setSubjects(subs);
             if (subs.length > 0) {
@@ -150,10 +160,14 @@ export function MockExamsStudio() {
           }
         }
         if (pRes.ok && active) {
-          setSamplePapers((await pRes.json()).samplePapers || []);
+          setSamplePapers(
+            (await safeReadJsonResponse<{ samplePapers?: SamplePaper[] }>(pRes))
+              .samplePapers || [],
+          );
         }
         if (eRes.ok && active) {
-          const exams: MockExam[] = (await eRes.json()).mockExams || [];
+          const exams: MockExam[] =
+            (await safeReadJsonResponse<{ mockExams?: MockExam[] }>(eRes)).mockExams || [];
           setMockExams(exams);
           if (!autoOpenedExamRef.current && typeof window !== "undefined") {
             const attemptId = new URLSearchParams(window.location.search).get(
@@ -233,21 +247,18 @@ export function MockExamsStudio() {
         actionLabel: "Open Paper",
         actionHref: "/practice/mock-exams",
         run: async (signal) => {
-          const res = await fetch("/api/mock-exams", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+          const json = await postWithStreamOrRelay<{ mockExam: MockExam }>({
+            url: "/api/mock-exams",
             signal,
-            body: JSON.stringify({
+            body: {
               subjectId: exSubjectId,
               moduleId: exModuleId === "ALL" ? null : exModuleId,
               samplePaperId: exSampleId === "NONE" ? null : exSampleId,
               totalMarks: Number(exMarks) || 50,
               durationMinutes: Number(exDuration) || 90,
               focusInstructions: exInstructions.trim() || undefined,
-            }),
+            },
           });
-          const json = await res.json();
-          if (!res.ok) throw new Error(json.error || "Generation failed");
           return json.mockExam as MockExam;
         },
         onComplete: (exam) => {

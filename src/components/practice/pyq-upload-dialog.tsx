@@ -22,6 +22,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { safeReadJsonResponse } from "@/lib/sse-client";
 import type { Subject } from "./types";
 
 interface PyqUploadDialogProps {
@@ -75,7 +76,10 @@ export function PyqUploadDialog({
         method: "POST",
         body: fd,
       });
-      const json = await res.json();
+      const json = await safeReadJsonResponse<{
+        samplePaper?: { id: string };
+        error?: string;
+      }>(res);
       if (!res.ok) throw new Error(json.error || "Upload failed");
       toast.success("Sample / PYQ Paper saved!");
       handleOpenChange(false);

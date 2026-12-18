@@ -38,6 +38,7 @@ import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn, formatDate } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
+import { safeReadJsonResponse } from "@/lib/sse-client";
 import type { FlashcardDeck, Subject } from "./types";
 
 export function FlashcardsStudio() {
@@ -184,7 +185,10 @@ export function FlashcardsStudio() {
               count: fcCount,
             }),
           });
-          const json = await res.json();
+          const json = await safeReadJsonResponse<{
+            deck: FlashcardDeck;
+            error?: string;
+          }>(res);
           if (!res.ok) throw new Error(json.error || "Failed to generate deck");
           return json.deck as FlashcardDeck;
         },
@@ -221,7 +225,7 @@ export function FlashcardsStudio() {
           body: JSON.stringify({ quality }),
         });
         if (!res.ok) throw new Error();
-        const { card } = await res.json();
+        const { card } = await safeReadJsonResponse<{ card: FlashcardDeck["cards"][number] }>(res);
 
         setStudyDeck((prev) =>
           prev

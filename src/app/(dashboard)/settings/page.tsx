@@ -52,9 +52,15 @@ import {
   isLocalLlmBaseUrl,
   testBrowserLocalLlmConnection,
 } from "@/lib/local-llm-relay";
+import {
+  computeDynamicAiBudgets,
+  resolveModelProfile,
+  type ModelMetadata,
+} from "@/lib/model-capabilities";
 import { cn } from "@/lib/utils";
 
 const CONTEXT_WINDOW_PRESETS = [
+  { label: "8K", value: 8192 },
   { label: "16K", value: 16384 },
   { label: "32K", value: 32768 },
   { label: "64K", value: 65536 },
@@ -108,14 +114,12 @@ const SETTINGS_NAV: Array<{
   },
 ];
 
-function previewDynamicBudgets(contextWindow: number) {
-  const ctx = Math.max(8192, Math.min(1048576, Math.round(contextWindow || 32768)));
-  const scale = ctx / 32768;
-  const clamp = (val: number, min: number, max: number) =>
-    Math.round(Math.max(min, Math.min(max, val)));
-  const extractChunkChars = clamp(6200 * Math.min(scale, 2.5), 4000, 15500);
-  const tutorMaterialChars = clamp(12000 * scale, 5000, 48000);
-  return { extractChunkChars, tutorMaterialChars };
+function previewDynamicBudgets(
+  contextWindow: number,
+  modelName = "",
+  meta?: ModelMetadata,
+) {
+  return computeDynamicAiBudgets(contextWindow, modelName, meta);
 }
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
@@ -165,9 +169,7 @@ export default function SettingsPage() {
   const [temperature, setTemperature] = useState(0.4);
   const [debugMode, setDebugMode] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [modelMeta, setModelMeta] = useState<
-    Record<string, { contextWindow?: number }>
-  >({});
+  const [modelMeta, setModelMeta] = useState<Record<string, ModelMetadata>>({});
   const [pickingFor, setPickingFor] = useState<"primary" | "fast">("primary");
 
   const [savingAi, setSavingAi] = useState(false);
@@ -499,6 +501,10 @@ export default function SettingsPage() {
           });
           setAvailableModels(localRes.models);
           setModelMeta(localRes.modelMeta);
+          const currentCtx = localRes.modelMeta[model.trim()]?.contextWindow;
+          if (currentCtx && currentCtx >= 4096) {
+            setContextWindow(currentCtx);
+          }
           toast.success(
             localRes.models.length > 0
               ? `Found ${localRes.models.length} local model(s) from browser`
@@ -526,6 +532,10 @@ export default function SettingsPage() {
       const list: string[] = json.models || [];
       setAvailableModels(list);
       setModelMeta(json.modelMeta || {});
+      const currentCtx = json.modelMeta?.[model.trim()]?.contextWindow;
+      if (currentCtx && currentCtx >= 4096) {
+        setContextWindow(currentCtx);
+      }
       toast.success(
         list.length > 0
           ? `Found ${list.length} model(s)`
@@ -554,6 +564,10 @@ export default function SettingsPage() {
       if (result.models.length > 0) {
         setAvailableModels(result.models);
         setModelMeta(result.modelMeta);
+        const currentCtx = result.modelMeta[model.trim()]?.contextWindow;
+        if (currentCtx && currentCtx >= 4096) {
+          setContextWindow(currentCtx);
+        }
       }
 
       if (result.ok) {
@@ -1265,30 +1279,44 @@ export default function SettingsPage() {
                           ):
                         </p>
                         <div className="flex flex-wrap gap-1.5">
-                          {availableModels.slice(0, 16).map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => {
-                                if (pickingFor === "primary") {
-                                  setModel(m);
-                                  const detectedCtx = modelMeta[m]?.contextWindow;
-                                  if (detectedCtx && detectedCtx >= 4096) {
-                                    setContextWindow(detectedCtx);
+                          {availableModels.slice(0, 16).map((m) => {
+                            const meta = modelMeta[m];
+                            const prof = resolveModelProfile(m, meta?.contextWindow, meta);
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => {
+                                  if (pickingFor === "primary") {
+                                    setModel(m);
+                                    const detectedCtx = meta?.contextWindow;
+                                    if (detectedCtx && detectedCtx >= 4096) {
+                                      setContextWindow(detectedCtx);
+                                    }
+                                  } else {
+                                    setFastModel(m);
                                   }
-                                } else {
-                                  setFastModel(m);
-                                }
-                              }}
-                              className={`text-[11px] px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
-                                (pickingFor === "primary" ? model : fastModel) === m
-                                  ? "bg-primary/25 border-primary text-accent"
-                                  : "border-glass-border text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              {m}
-                            </button>
-                          ))}
+                                }}
+                                className={`text-[11px] px-2.5 py-1 rounded-lg border cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                                  (pickingFor === "primary" ? model : fastModel) === m
+                                    ? "bg-primary/25 border-primary text-accent"
+                                    : "border-glass-border text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                <span>{m}</span>
+                                {prof.parameterSizeLabel && (
+                                  <span className="text-[10px] opacity-70">
+                                    {prof.parameterSizeLabel}
+                                  </span>
+                                )}
+                                {meta?.contextWindow && (
+                                  <span className="text-[10px] opacity-70">
+                                    · {formatContextShort(meta.contextWindow)}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -1296,14 +1324,52 @@ export default function SettingsPage() {
                     <div className="rounded-xl border border-glass-border bg-white/[0.02] p-4 space-y-3">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <div>
-                          <Label htmlFor="ai-context-window" className="text-xs font-semibold">
-                            Context Window &amp; Timeouts
-                          </Label>
-                          <p className="text-[11px] text-muted-foreground">
-                            Scales chunk (~
-                            {(previewDynamicBudgets(contextWindow).extractChunkChars / 1000).toFixed(1)}k)
-                            &amp; tutor excerpts (~
-                            {(previewDynamicBudgets(contextWindow).tutorMaterialChars / 1000).toFixed(1)}k).
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Label htmlFor="ai-context-window" className="text-xs font-semibold">
+                              Context Window &amp; Dynamic Model Scaling
+                            </Label>
+                            {(() => {
+                              const activeBudgets = previewDynamicBudgets(
+                                contextWindow,
+                                model,
+                                modelMeta[model],
+                              );
+                              const p = activeBudgets.profile;
+                              return (
+                                <span className="text-[10px] px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-accent font-medium">
+                                  {p.parameterSizeLabel ? `${p.parameterSizeLabel} · ` : ""}
+                                  {p.tierClass.toUpperCase()} tier · max {p.maxOutputTokensCap} tok ·{" "}
+                                  {p.supportsTools ? `${activeBudgets.maxToolRounds} tool rounds` : "no-tools mode"}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Auto-scales for your model: chunk (~
+                            {(
+                              previewDynamicBudgets(
+                                contextWindow,
+                                model,
+                                modelMeta[model],
+                              ).extractChunkChars / 1000
+                            ).toFixed(1)}
+                            k), tutor (~
+                            {(
+                              previewDynamicBudgets(
+                                contextWindow,
+                                model,
+                                modelMeta[model],
+                              ).tutorMaterialChars / 1000
+                            ).toFixed(1)}
+                            k), output scale (
+                            {
+                              previewDynamicBudgets(
+                                contextWindow,
+                                model,
+                                modelMeta[model],
+                              ).outputScale
+                            }
+                            x).
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap">
