@@ -405,12 +405,37 @@ export function normalizeAndValidateMindmapGraph(
   });
 }
 
+export function isPlaceholderMindmap(graph: MindmapGraph): boolean {
+  if (graph.nodes.length <= 4) {
+    const genericLabels = graph.nodes.filter((n) =>
+      /^(mindmap|root concept|concept [a-z0-9]+|topic [a-z0-9]+|subtopic [0-9]+)$/i.test(
+        n.label.trim(),
+      ),
+    );
+    const genericSummaries = graph.nodes.filter((n) =>
+      /^(root concept|first concept node|second concept node|third concept node)$/i.test(
+        n.summary.trim(),
+      ),
+    );
+    if (genericLabels.length >= 2 || genericSummaries.length >= 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseAndValidateMindmap(
   raw: string,
   fallbackTitle?: string,
 ): MindmapGraph {
   const extracted = extractRawJsonObject(raw);
-  return normalizeAndValidateMindmapGraph(extracted, fallbackTitle);
+  const graph = normalizeAndValidateMindmapGraph(extracted, fallbackTitle);
+  if (isPlaceholderMindmap(graph)) {
+    throw new Error(
+      "AI returned placeholder concept labels instead of actual course material.",
+    );
+  }
+  return graph;
 }
 
 export function parseAndValidateExpansion(

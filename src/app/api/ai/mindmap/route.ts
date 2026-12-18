@@ -781,30 +781,49 @@ export async function POST(request: NextRequest) {
           try {
             graph = parseAndValidateMindmap(aiRes.content, fallbackTitle);
           } catch (firstErr) {
-            sendProgress("Repairing mindmap JSON structure...");
-            const repairRes = await callAiChatStream({
-              userId: user.id,
-              tier: "fast",
-              jsonMode: true,
-              think: false,
-              temperature: 0.1,
-              maxTokens,
-              logFeature: "mindmap_repair",
-              signal: request.signal,
-              onToken: () => {},
-              messages: [
-                {
-                  role: "system",
-                  content:
-                    "Fix the malformed JSON below so it is a single valid JSON object matching the mindmap schema (title, rootId, nodes[{id,label,summary,formula,codeSnippet,examTip,importance,parentId}], edges[{id,source,target,label,kind}]). Return ONLY valid JSON.",
-                },
-                {
-                  role: "user",
-                  content: `Parse error: ${firstErr instanceof Error ? firstErr.message : "Invalid JSON"}\n\nRaw output to repair:\n${aiRes.content.slice(0, 14000)}`,
-                },
-              ],
-            });
-            graph = parseAndValidateMindmap(repairRes.content, fallbackTitle);
+            const looksLikeSubstantialDraft =
+              aiRes.content.trim().length >= 450 &&
+              /"nodes"|nodes\s*:/.test(aiRes.content);
+            if (looksLikeSubstantialDraft) {
+              sendProgress("Repairing mindmap JSON structure...");
+              const repairRes = await callAiChatStream({
+                userId: user.id,
+                tier: "fast",
+                jsonMode: true,
+                think: false,
+                temperature: 0.1,
+                maxTokens,
+                logFeature: "mindmap_repair",
+                signal: request.signal,
+                onToken: () => {},
+                messages: [
+                  {
+                    role: "system",
+                    content: `Fix the malformed JSON below for "${fallbackTitle}" so it is a single valid JSON object matching the mindmap schema (title, rootId, nodes[{id,label,summary,formula,codeSnippet,examTip,importance,parentId}], edges[{id,source,target,label,kind}]). Preserve all real academic content. Return ONLY valid JSON.`,
+                  },
+                  {
+                    role: "user",
+                    content: `Parse error: ${firstErr instanceof Error ? firstErr.message : "Invalid JSON"}\n\nRaw output to repair:\n${aiRes.content.slice(0, 14000)}`,
+                  },
+                ],
+              });
+              graph = parseAndValidateMindmap(repairRes.content, fallbackTitle);
+            } else {
+              sendProgress("Regenerating full grounded mindmap...");
+              const retryRes = await callAiChatStream({
+                userId: user.id,
+                tier: "primary",
+                jsonMode: true,
+                think: false,
+                temperature: 0.25,
+                maxTokens,
+                logFeature: "mindmap_retry_direct",
+                signal: request.signal,
+                onToken: (tok) => sendEvent("token", { text: tok }),
+                messages,
+              });
+              graph = parseAndValidateMindmap(retryRes.content, fallbackTitle);
+            }
           }
 
           const nowIso = new Date().toISOString();
@@ -855,29 +874,45 @@ export async function POST(request: NextRequest) {
     try {
       graph = parseAndValidateMindmap(aiRes.content, fallbackTitle);
     } catch (firstErr) {
-      // One fast JSON repair pass if local model emitted slightly malformed JSON
-      const repairRes = await callAiChat({
-        userId: user.id,
-        tier: "fast",
-        jsonMode: true,
-        think: false,
-        temperature: 0.1,
-        maxTokens,
-        logFeature: "mindmap_repair",
-        signal: request.signal,
-        messages: [
-          {
-            role: "system",
-            content:
-              "Fix the malformed JSON below so it is a single valid JSON object matching the mindmap schema (title, rootId, nodes[{id,label,summary,formula,codeSnippet,examTip,importance,parentId}], edges[{id,source,target,label,kind}]). Return ONLY valid JSON.",
-          },
-          {
-            role: "user",
-            content: `Parse error: ${firstErr instanceof Error ? firstErr.message : "Invalid JSON"}\n\nRaw output to repair:\n${aiRes.content.slice(0, 14000)}`,
-          },
-        ],
-      });
-      graph = parseAndValidateMindmap(repairRes.content, fallbackTitle);
+      const looksLikeSubstantialDraft =
+        aiRes.content.trim().length >= 450 &&
+        /"nodes"|nodes\s*:/.test(aiRes.content);
+      if (looksLikeSubstantialDraft) {
+        const repairRes = await callAiChat({
+          userId: user.id,
+          tier: "fast",
+          jsonMode: true,
+          think: false,
+          temperature: 0.1,
+          maxTokens,
+          logFeature: "mindmap_repair",
+          signal: request.signal,
+          messages: [
+            {
+              role: "system",
+              content: `Fix the malformed JSON below for "${fallbackTitle}" so it is a single valid JSON object matching the mindmap schema (title, rootId, nodes[{id,label,summary,formula,codeSnippet,examTip,importance,parentId}], edges[{id,source,target,label,kind}]). Preserve all real academic content. Return ONLY valid JSON.`,
+            },
+            {
+              role: "user",
+              content: `Parse error: ${firstErr instanceof Error ? firstErr.message : "Invalid JSON"}\n\nRaw output to repair:\n${aiRes.content.slice(0, 14000)}`,
+            },
+          ],
+        });
+        graph = parseAndValidateMindmap(repairRes.content, fallbackTitle);
+      } else {
+        const retryRes = await callAiChat({
+          userId: user.id,
+          tier: "primary",
+          jsonMode: true,
+          think: false,
+          temperature: 0.25,
+          maxTokens,
+          logFeature: "mindmap_retry_direct",
+          signal: request.signal,
+          messages,
+        });
+        graph = parseAndValidateMindmap(retryRes.content, fallbackTitle);
+      }
     }
 
     const nowIso = new Date().toISOString();

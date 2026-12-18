@@ -291,3 +291,95 @@ export function scaleTokensForProfile(
   const scaled = Math.round(requestedMaxTokens * budgets.outputScale);
   return Math.max(128, Math.min(budgets.profile.maxOutputTokensCap, scaled));
 }
+
+export interface ExtractedInlineToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+/**
+ * Fallback detector for local/GGUF models (e.g. llama.cpp / Qwen) that emit
+ * tool calls as JSON text in message.content (e.g. {"id":"tool_use","name":"...","input":{...}})
+ * instead of native OpenAI tool_calls.
+ */
+export function extractInlineToolCallsFromText(
+  rawText: string,
+  round: number,
+  allowedToolNames: Set<string>,
+): ExtractedInlineToolCall[] {
+  const trimmed = (rawText || "").trim();
+  if (!trimmed || allowedToolNames.size === 0) return [];
+
+  const candidates: string[] = [];
+  const tagMatches = Array.from(
+    trimmed.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi),
+  );
+  if (tagMatches.length > 0) {
+    for (const m of tagMatches) {
+      if (m[1]?.trim()) candidates.push(m[1].trim());
+    }
+  } else {
+    const unfenced = trimmed
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    if (unfenced.startsWith("{") || unfenced.startsWith("[")) {
+      candidates.push(unfenced);
+    }
+  }
+
+  const out: ExtractedInlineToolCall[] = [];
+  const pushIfTool = (obj: unknown) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+    const rec = obj as Record<string, unknown>;
+    const fnObj =
+      rec.function && typeof rec.function === "object"
+        ? (rec.function as Record<string, unknown>)
+        : null;
+    const name =
+      typeof fnObj?.name === "string"
+        ? fnObj.name.trim()
+        : typeof rec.name === "string"
+          ? rec.name.trim()
+          : "";
+    if (!name || !allowedToolNames.has(name)) return;
+
+    const rawArgs =
+      fnObj?.arguments ??
+      rec.arguments ??
+      rec.input ??
+      rec.parameters ??
+      rec.params;
+    if (rawArgs === undefined && rec.id !== "tool_use") return;
+
+    const argsStr =
+      typeof rawArgs === "string"
+        ? rawArgs
+        : JSON.stringify(rawArgs && typeof rawArgs === "object" ? rawArgs : {});
+
+    out.push({
+      id: `inline_call_${round}_${out.length}`,
+      type: "function",
+      function: { name, arguments: argsStr },
+    });
+  };
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) pushIfTool(item);
+      } else {
+        pushIfTool(parsed);
+      }
+    } catch {
+      // Ignore non-JSON text
+    }
+  }
+
+  return out;
+}

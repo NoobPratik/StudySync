@@ -1,5 +1,6 @@
 import {
   computeDynamicAiBudgets,
+  extractInlineToolCallsFromText,
   parseOllamaShowResponse,
   scaleTokensForProfile,
   type ModelMetadata,
@@ -862,7 +863,7 @@ export async function runLocalLlmChatRelay(
         stream: true,
         think: false,
         ...(offerTools ? { tools: options.tools } : {}),
-        ...(options.jsonMode ? { format: "json" } : {}),
+        ...(!offerTools && options.jsonMode ? { format: "json" } : {}),
         options: {
           num_ctx: budgets.contextWindow,
           temperature: options.temperature ?? 0.4,
@@ -1060,7 +1061,9 @@ export async function runLocalLlmChatRelay(
           : {}),
         stream: true,
         ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
-        ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+        ...(!offerTools && options.jsonMode
+          ? { response_format: { type: "json_object" } }
+          : {}),
         ...(offerTools ? { tools: options.tools, tool_choice: "auto" } : {}),
       };
 
@@ -1366,6 +1369,24 @@ export async function runLocalLlmChatRelay(
             );
       } finally {
         cleanup();
+      }
+    }
+
+    if (
+      roundToolCalls.length === 0 &&
+      offerTools &&
+      roundContent.trim() &&
+      options.tools?.length
+    ) {
+      const allowedNames = new Set(options.tools.map((t) => t.function.name));
+      const inlineCalls = extractInlineToolCallsFromText(
+        roundContent,
+        round,
+        allowedNames,
+      );
+      if (inlineCalls.length > 0) {
+        roundToolCalls = inlineCalls;
+        roundContent = "";
       }
     }
 

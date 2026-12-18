@@ -20,6 +20,7 @@ import {
 import { cleanExtractedDocumentText } from "./text-sanitize";
 import {
   computeDynamicAiBudgets,
+  extractInlineToolCallsFromText,
   scaleTokensForProfile,
   type DynamicAiBudgets,
 } from "./model-capabilities";
@@ -576,7 +577,7 @@ export async function callAiChat(options: {
           stream: false,
           think: options.think,
           ...(offerTools ? { tools: options.tools } : {}),
-          ...(options.jsonMode ? { format: "json" } : {}),
+          ...(!offerTools && options.jsonMode ? { format: "json" } : {}),
           options: {
             num_ctx: budgets.contextWindow,
             temperature: options.temperature ?? cfg.temperature,
@@ -661,7 +662,9 @@ export async function callAiChat(options: {
                 }
             : {}),
           ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
-          ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+          ...(!offerTools && options.jsonMode
+            ? { response_format: { type: "json_object" } }
+            : {}),
           ...(offerTools ? { tools: options.tools, tool_choice: "auto" } : {}),
         };
 
@@ -768,6 +771,24 @@ export async function callAiChat(options: {
         }
         roundContent = cleanContent || rawContent;
         roundToolCalls = normalizeNativeToolCalls(msgObj?.tool_calls, round);
+      }
+
+      if (
+        roundToolCalls.length === 0 &&
+        offerTools &&
+        roundContent.trim() &&
+        options.tools?.length
+      ) {
+        const allowedNames = new Set(options.tools.map((t) => t.function.name));
+        const inlineCalls = extractInlineToolCallsFromText(
+          roundContent,
+          round,
+          allowedNames,
+        );
+        if (inlineCalls.length > 0) {
+          roundToolCalls = inlineCalls;
+          roundContent = "";
+        }
       }
 
       if (roundToolCalls.length > 0 && offerTools && options.onToolCall) {
@@ -991,7 +1012,7 @@ export async function callAiChatStream(options: {
         stream: true,
         think: false,
         ...(offerTools ? { tools: options.tools } : {}),
-        ...(options.jsonMode ? { format: "json" } : {}),
+        ...(!offerTools && options.jsonMode ? { format: "json" } : {}),
         options: {
           num_ctx: budgets.contextWindow,
           temperature: options.temperature ?? cfg.temperature,
@@ -1127,7 +1148,9 @@ export async function callAiChatStream(options: {
           : {}),
         stream: true,
         ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
-        ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+        ...(!offerTools && options.jsonMode
+          ? { response_format: { type: "json_object" } }
+          : {}),
         ...(offerTools ? { tools: options.tools, tool_choice: "auto" } : {}),
       };
 
@@ -1415,6 +1438,24 @@ export async function callAiChatStream(options: {
           .sort((a, b) => a[0] - b[0])
           .map(([, call]) => call)
           .filter((call) => Boolean(call.function.name));
+      }
+    }
+
+    if (
+      roundToolCalls.length === 0 &&
+      offerTools &&
+      roundContent.trim() &&
+      options.tools?.length
+    ) {
+      const allowedNames = new Set(options.tools.map((t) => t.function.name));
+      const inlineCalls = extractInlineToolCallsFromText(
+        roundContent,
+        round,
+        allowedNames,
+      );
+      if (inlineCalls.length > 0) {
+        roundToolCalls = inlineCalls;
+        roundContent = "";
       }
     }
 
