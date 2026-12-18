@@ -23,6 +23,10 @@ import {
   X,
   RotateCcw,
   Palette,
+  AlertTriangle,
+  Copy,
+  Check,
+  Wifi,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { toast } from "sonner";
@@ -42,6 +46,12 @@ import {
   getProviderKeyFromBaseUrl,
   type AiPreset,
 } from "@/lib/ai-presets";
+import {
+  fetchBrowserLocalModels,
+  getLocalCorsSetupInstructions,
+  isLocalLlmBaseUrl,
+  testBrowserLocalLlmConnection,
+} from "@/lib/local-llm-relay";
 import { cn } from "@/lib/utils";
 
 const CONTEXT_WINDOW_PRESETS = [
@@ -164,6 +174,17 @@ export default function SettingsPage() {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
   const [testReply, setTestReply] = useState<string | null>(null);
+  const [testingBrowserAi, setTestingBrowserAi] = useState(false);
+  const [browserTestResult, setBrowserTestResult] = useState<{
+    ok: boolean;
+    latencyMs: number;
+    message: string;
+    isCorsOrNetwork?: boolean;
+    hints?: string[];
+  } | null>(null);
+  const [isHttpsOrigin, setIsHttpsOrigin] = useState(false);
+  const [pageOrigin, setPageOrigin] = useState("");
+  const [copiedSnippetId, setCopiedSnippetId] = useState<string | null>(null);
 
   const [notifEnabled, setNotifEnabled] = useState(true);
   const [classLeadMinutes, setClassLeadMinutes] = useState(5);
@@ -179,6 +200,8 @@ export default function SettingsPage() {
     queueMicrotask(() => {
       if (!active) return;
       if (typeof window !== "undefined") {
+        setIsHttpsOrigin(window.location.protocol === "https:");
+        setPageOrigin(window.location.origin);
         const sp = new URLSearchParams(window.location.search);
         const sec = sp.get("section");
         if (
@@ -451,15 +474,50 @@ export default function SettingsPage() {
     }
   }
 
+  async function copySnippet(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSnippetId(id);
+      toast.success("Copied to clipboard");
+      setTimeout(() => {
+        setCopiedSnippetId((prev) => (prev === id ? null : prev));
+      }, 1800);
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  }
+
   async function fetchModels() {
     setFetchingModels(true);
     try {
+      const trimmedBase = baseUrl.trim();
+      if (isLocalLlmBaseUrl(trimmedBase)) {
+        try {
+          const localRes = await fetchBrowserLocalModels({
+            baseUrl: trimmedBase,
+            apiKey: apiKey.trim() || null,
+          });
+          setAvailableModels(localRes.models);
+          setModelMeta(localRes.modelMeta);
+          toast.success(
+            localRes.models.length > 0
+              ? `Found ${localRes.models.length} local model(s) from browser`
+              : "Local endpoint reachable, no models listed",
+          );
+          return;
+        } catch (localErr) {
+          if (isHttpsOrigin) {
+            throw localErr;
+          }
+        }
+      }
+
       const res = await fetch("/api/ai/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "list_models",
-          baseUrl: baseUrl.trim(),
+          baseUrl: trimmedBase,
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         }),
       });
@@ -479,6 +537,54 @@ export default function SettingsPage() {
       );
     } finally {
       setFetchingModels(false);
+    }
+  }
+
+  async function testBrowserConnection() {
+    setTestingBrowserAi(true);
+    setBrowserTestResult(null);
+    try {
+      const result = await testBrowserLocalLlmConnection({
+        baseUrl: baseUrl.trim(),
+        model: model.trim(),
+        apiKey: apiKey.trim() || null,
+        timeoutSeconds,
+      });
+
+      if (result.models.length > 0) {
+        setAvailableModels(result.models);
+        setModelMeta(result.modelMeta);
+      }
+
+      if (result.ok) {
+        setBrowserTestResult({
+          ok: true,
+          latencyMs: result.latencyMs,
+          message: `${result.resolvedModel || model}: ${result.reply}`,
+        });
+        toast.success(`Browser connected to local LLM (${result.latencyMs}ms)!`);
+      } else {
+        setBrowserTestResult({
+          ok: false,
+          latencyMs: result.latencyMs,
+          message: result.error || "Browser connection test failed",
+          isCorsOrNetwork: result.errorInfo?.isCorsOrNetwork,
+          hints: result.errorInfo?.hints,
+        });
+        toast.error(result.error || "Browser connection test failed");
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Browser connection test failed";
+      setBrowserTestResult({
+        ok: false,
+        latencyMs: 0,
+        message: msg,
+        isCorsOrNetwork: true,
+      });
+      toast.error(msg);
+    } finally {
+      setTestingBrowserAi(false);
     }
   }
 
@@ -948,6 +1054,7 @@ export default function SettingsPage() {
                           const nextUrl = e.target.value;
                           setBaseUrl(nextUrl);
                           setActivePresetId(null);
+                          setBrowserTestResult(null);
                           const pk = getProviderKeyFromBaseUrl(nextUrl);
                           const savedKey = providerKeyStatus[pk];
                           setHasApiKey(Boolean(savedKey?.hasKey));
@@ -956,6 +1063,151 @@ export default function SettingsPage() {
                         required
                       />
                     </div>
+
+                    {isLocalLlmBaseUrl(baseUrl) && (
+                      <div
+                        className={cn(
+                          "rounded-xl border p-4 space-y-3 text-xs",
+                          isHttpsOrigin
+                            ? "border-amber-500/40 bg-amber-500/10"
+                            : "border-sky-500/35 bg-sky-500/10",
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-3 flex-wrap">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <AlertTriangle
+                              className={cn(
+                                "h-4 w-4 shrink-0 mt-0.5",
+                                isHttpsOrigin ? "text-amber-400" : "text-sky-400",
+                              )}
+                            />
+                            <div className="space-y-1">
+                              <p className="font-semibold text-foreground">
+                                {isHttpsOrigin
+                                  ? "Website Served Over HTTPS — Allow CORS in Your Local LLM Server"
+                                  : "Local LLM Browser Relay Active (CORS Required Over HTTPS)"}
+                              </p>
+                              <p className="text-muted-foreground leading-relaxed">
+                                {isHttpsOrigin ? (
+                                  <>
+                                    StudySync is running over <span className="font-mono text-foreground">https://</span>
+                                    {pageOrigin ? ` (${pageOrigin})` : ""}. Requests to{" "}
+                                    <span className="font-mono text-foreground">{baseUrl.trim()}</span>{" "}
+                                    go directly from your browser to your device, so your local LLM server must allow CORS / external origins and Chrome must allow Local Network Access.
+                                  </>
+                                ) : (
+                                  <>
+                                    Local URLs (<span className="font-mono text-foreground">localhost</span> /{" "}
+                                    <span className="font-mono text-foreground">127.0.0.1</span> /{" "}
+                                    <span className="font-mono text-foreground">0.0.0.0</span>) run through the browser-side relay in AI Tutor. If you access StudySync over HTTPS, your local server must enable CORS / external origins.
+                                  </>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={testBrowserConnection}
+                            disabled={testingBrowserAi}
+                            className="h-8 text-xs gap-1.5 shrink-0 border-white/15 bg-background/60"
+                          >
+                            {testingBrowserAi ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Testing Browser...
+                              </>
+                            ) : (
+                              <>
+                                <Wifi className="h-3.5 w-3.5 text-primary" />
+                                Test Browser Connection
+                              </>
+                            )}
+                          </Button>
+                        </div>
+
+                        {browserTestResult && (
+                          <div
+                            className={cn(
+                              "rounded-lg border p-2.5 text-xs space-y-1.5",
+                              browserTestResult.ok
+                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                                : "border-rose-500/35 bg-rose-500/10 text-rose-200",
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium flex items-center gap-1.5">
+                                {browserTestResult.ok ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                                ) : (
+                                  <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                                )}
+                                {browserTestResult.ok
+                                  ? `Browser connection OK (${browserTestResult.latencyMs}ms)`
+                                  : "Browser connection blocked or unreachable"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] leading-relaxed opacity-95">
+                              {browserTestResult.message}
+                            </p>
+                            {!browserTestResult.ok &&
+                              browserTestResult.hints &&
+                              browserTestResult.hints.length > 0 && (
+                                <ul className="list-disc pl-4 space-y-0.5 text-[11px] opacity-90">
+                                  {browserTestResult.hints.map((hint, idx) => (
+                                    <li key={idx}>{hint}</li>
+                                  ))}
+                                </ul>
+                              )}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {getLocalCorsSetupInstructions(pageOrigin || undefined).map(
+                            (item) => (
+                              <div
+                                key={item.id}
+                                className="rounded-lg border border-glass-border/70 bg-background/50 p-2.5 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-foreground text-[11px]">
+                                    {item.title}
+                                  </span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-muted-foreground">
+                                    {item.badge}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                  {item.description}
+                                </p>
+                                {item.command && (
+                                  <div className="flex items-start justify-between gap-1.5 rounded-md bg-black/40 border border-white/[0.07] px-2 py-1.5">
+                                    <code className="text-[10px] font-mono text-accent whitespace-pre-wrap break-all leading-relaxed">
+                                      {item.command}
+                                    </code>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        copySnippet(item.id, item.command!)
+                                      }
+                                      className="p-1 rounded text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                                      title={`Copy ${item.title} command`}
+                                    >
+                                      {copiedSnippetId === item.id ? (
+                                        <Check className="h-3 w-3 text-emerald-400" />
+                                      ) : (
+                                        <Copy className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
@@ -1213,6 +1465,24 @@ export default function SettingsPage() {
                         </>
                       )}
                     </Button>
+                    {isLocalLlmBaseUrl(baseUrl) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={testBrowserConnection}
+                        disabled={testingBrowserAi}
+                      >
+                        {testingBrowserAi ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" /> Testing Browser...
+                          </>
+                        ) : (
+                          <>
+                            <Wifi className="h-4 w-4 text-primary" /> Test Browser Connection
+                          </>
+                        )}
+                      </Button>
+                    )}
                     <AiLogsButton
                       size="default"
                       label="Inspect AI Logs"
