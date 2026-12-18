@@ -4,6 +4,7 @@ import { ensureActiveTerm } from "./terms";
 import { ensureNoteText } from "./ai";
 import { cleanExtractedDocumentText } from "./text-sanitize";
 import { executeMathCompute } from "./math-compute";
+import { hybridSearchNotes } from "./vector-search";
 
 export interface AiToolDefinition {
   type: "function";
@@ -94,7 +95,7 @@ export const NOTE_READER_TOOLS: AiToolDefinition[] = [
     function: {
       name: "search_notes",
       description:
-        "Search inside uploaded course PDFs/notes for a topic name, theorem, formula, definition, or keyword. Returns matching [Page N] snippets and noteIds.",
+        "Hybrid semantic vector + keyword search inside uploaded course PDFs/notes for a topic name, theorem, formula, definition, or concept. Returns ranked [Page N] snippets, relevance scores, match types, and noteIds.",
       parameters: {
         type: "object",
         properties: {
@@ -161,35 +162,6 @@ interface CachedNote {
   pageCount: number | null;
 }
 
-const STOP_WORDS = new Set([
-  "the",
-  "and",
-  "for",
-  "with",
-  "from",
-  "that",
-  "this",
-  "into",
-  "what",
-  "when",
-  "where",
-  "which",
-  "explain",
-  "topic",
-  "module",
-  "unit",
-  "notes",
-  "note",
-  "of",
-  "in",
-  "on",
-  "to",
-  "by",
-  "as",
-  "an",
-  "or",
-]);
-
 function countPageMarkers(text: string | null): number | null {
   if (!text) return null;
   const re = /\[(?:Page|Slide)\s+(\d+)\]/gi;
@@ -204,48 +176,6 @@ function countPageMarkers(text: string | null): number | null {
 
 function cleanSnippetWhitespace(text: string): string {
   return cleanExtractedDocumentText(text);
-}
-
-function splitPagesOrBlocks(
-  text: string,
-): Array<{ pageNumber: number | null; charOffset: number; content: string }> {
-  const re = /\[(?:Page|Slide)\s+(\d+)\]/gi;
-  const markers: Array<{ page: number; index: number }> = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    markers.push({ page: Number(m[1]), index: m.index });
-  }
-
-  if (markers.length > 0) {
-    const out: Array<{ pageNumber: number | null; charOffset: number; content: string }> = [];
-    for (let i = 0; i < markers.length; i++) {
-      const start = markers[i].index;
-      const end = i + 1 < markers.length ? markers[i + 1].index : text.length;
-      const content = cleanSnippetWhitespace(text.slice(start, end));
-      if (content) {
-        out.push({ pageNumber: markers[i].page, charOffset: start, content });
-      }
-    }
-    return out;
-  }
-
-  const out: Array<{ pageNumber: number | null; charOffset: number; content: string }> = [];
-  const step = 1400;
-  for (let i = 0; i < text.length; i += step) {
-    const content = cleanSnippetWhitespace(text.slice(i, i + step + 150));
-    if (content) out.push({ pageNumber: null, charOffset: i, content });
-  }
-  return out;
-}
-
-function tokenizeSearchTerms(query: string): string[] {
-  const raw = query
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-  const significant = raw.filter((w) => !STOP_WORDS.has(w));
-  return Array.from(new Set(significant.length > 0 ? significant : raw));
 }
 
 export function createNoteToolExecutor(options: {
@@ -414,61 +344,37 @@ export function createNoteToolExecutor(options: {
         if (matched) pool = [matched];
       }
 
-      const terms = tokenizeSearchTerms(query);
-      const phraseLower = query.toLowerCase();
-      const ranked: Array<{
-        note: CachedNote;
-        pageNumber: number | null;
-        charOffset: number;
-        score: number;
-        snippet: string;
-      }> = [];
+      const searchResult = await hybridSearchNotes({
+        userId: options.userId,
+        query,
+        noteIds: pool.map((n) => n.id),
+        maxMatches,
+      });
 
-      for (const note of pool.slice(0, 12)) {
-        const text = await resolveNoteText(note);
-        if (!text) continue;
-        const blocks = splitPagesOrBlocks(text);
-        for (const blk of blocks) {
-          const lower = blk.content.toLowerCase();
-          let score = 0;
-          if (lower.includes(phraseLower)) score += 40;
-          let distinct = 0;
-          for (const t of terms) {
-            if (lower.includes(t)) {
-              distinct += 1;
-              score += 10;
-            }
-          }
-          if (score > 0 && (distinct >= Math.min(2, terms.length) || score >= 10)) {
-            ranked.push({
-              note,
-              pageNumber: blk.pageNumber,
-              charOffset: blk.charOffset,
-              score,
-              snippet: blk.content.slice(0, 700),
-            });
-          }
-        }
+      const catalogById = new Map(catalog.map((n) => [n.id, n]));
+      for (const hit of searchResult.matches) {
+        const note = catalogById.get(hit.noteId);
+        if (note) trackOpened(note);
       }
 
-      ranked.sort((a, b) => b.score - a.score);
-      const top = ranked.slice(0, maxMatches);
-      for (const hit of top) {
-        trackOpened(hit.note);
-      }
-
-      const summary = `search_notes("${query}") -> ${top.length} match(es)`;
+      const summary = `search_notes("${query}") -> ${searchResult.matches.length} hybrid match(es)`;
       options.onProgress?.(`[Tool] ${summary}`);
       return {
         summary,
         resultJson: JSON.stringify({
           query,
-          matches: top.map((h) => ({
-            noteId: h.note.id,
-            title: h.note.title,
-            fileName: h.note.fileName,
+          searchMode: searchResult.searchMode,
+          embeddingModel: searchResult.embeddingModel,
+          matches: searchResult.matches.map((h) => ({
+            noteId: h.noteId,
+            title: h.title,
+            fileName: h.fileName,
             pageNumber: h.pageNumber,
-            charOffset: h.charOffset,
+            chunkIndex: h.chunkIndex,
+            score: Number(h.score.toFixed(4)),
+            vectorScore: Number(h.vectorScore.toFixed(4)),
+            keywordScore: Number(h.keywordScore.toFixed(4)),
+            matchType: h.matchType,
             snippet: h.snippet,
           })),
         }),

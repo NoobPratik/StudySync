@@ -47,6 +47,28 @@ import {
 import { useSession } from "@/lib/auth-client";
 import { getBrowserTimeZone } from "@/lib/timezone";
 
+interface StudyTarget {
+  subjectId: string;
+  subjectName: string;
+  subjectCode?: string | null;
+  subjectColor: string;
+  moduleId: string;
+  moduleName: string;
+  topicId: string;
+  topicName: string;
+  activitySource?:
+    | "chat"
+    | "topic"
+    | "pomodoro"
+    | "flashcards"
+    | "mock_exam"
+    | "archetypes"
+    | "notes"
+    | "syllabus";
+  lastStudiedAt?: string | null;
+  isActiveSubject?: boolean;
+}
+
 interface DashboardData {
   stats: {
     pendingDeadlines: number;
@@ -142,15 +164,8 @@ interface DashboardData {
     subject: { name: string; color: string } | null;
     topic: { name: string } | null;
   }>;
-  nextStudyTarget?: {
-    subjectId: string;
-    subjectName: string;
-    subjectColor: string;
-    moduleId: string;
-    moduleName: string;
-    topicId: string;
-    topicName: string;
-  } | null;
+  nextStudyTarget?: StudyTarget | null;
+  upNextTargets?: StudyTarget[];
   profile: {
     program: string | null;
     branch: string | null;
@@ -235,6 +250,41 @@ function priorityDotColor(priority: string): string {
   }
 }
 
+function formatActivityLabel(source?: StudyTarget["activitySource"]): string {
+  switch (source) {
+    case "chat":
+      return "AI Tutor";
+    case "topic":
+      return "Syllabus Progress";
+    case "pomodoro":
+      return "Focus Timer";
+    case "flashcards":
+      return "Flashcards";
+    case "mock_exam":
+      return "Mock Exam";
+    case "archetypes":
+      return "Question Patterns";
+    case "notes":
+      return "Course Notes";
+    default:
+      return "Syllabus";
+  }
+}
+
+function formatPastRelativeTime(iso: string | null | undefined, nowMs: number): string | null {
+  if (!iso || nowMs <= 0) return null;
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return null;
+  const diffMinutes = Math.max(0, Math.floor((nowMs - ts) / 60000));
+  if (diffMinutes < 1) return "just now";
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return formatDate(iso);
+}
+
 export default function DashboardPage() {
   const { data: session } = useSession();
   const { aiEnabled } = useAiStatus();
@@ -243,6 +293,7 @@ export default function DashboardPage() {
   const [nowMs, setNowMs] = useState<number>(0);
   const [newTodoTitle, setNewTodoTitle] = useState("");
   const [addingTodo, setAddingTodo] = useState(false);
+  const [selectedUpNextSubjectId, setSelectedUpNextSubjectId] = useState<string | null>(null);
 
   useEffect(() => {
     const tick = () => setNowMs(Date.now());
@@ -345,7 +396,27 @@ export default function DashboardPage() {
 
   const firstName = session?.user?.name?.split(" ")[0] || "Student";
   const stats = data?.stats;
-  const nextTopic = data?.nextStudyTarget;
+
+  const upNextTargets = useMemo(() => {
+    if (data?.upNextTargets && data.upNextTargets.length > 0) {
+      return data.upNextTargets;
+    }
+    return data?.nextStudyTarget ? [data.nextStudyTarget] : [];
+  }, [data]);
+
+  const nextTopic = useMemo(() => {
+    if (upNextTargets.length === 0) return null;
+    if (selectedUpNextSubjectId) {
+      const matched = upNextTargets.find((t) => t.subjectId === selectedUpNextSubjectId);
+      if (matched) return matched;
+    }
+    return upNextTargets[0];
+  }, [upNextTargets, selectedUpNextSubjectId]);
+
+  const nextTopicRelativeTime = useMemo(
+    () => formatPastRelativeTime(nextTopic?.lastStudiedAt, nowMs),
+    [nextTopic, nowMs],
+  );
 
   const scheduleEvents = useMemo(
     () =>
@@ -545,44 +616,92 @@ export default function DashboardPage() {
 
       {/* Next Study Action Spotlight (only when there is an active topic target) */}
       {nextTopic && (
-        <div className="studio-shell relative overflow-hidden p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-l-4"
+        <div
+          className="studio-shell relative overflow-hidden p-4 sm:px-5 flex flex-col gap-3 border-l-4"
           style={{ borderLeftColor: nextTopic.subjectColor || "#7C3AED" }}
         >
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center shrink-0 mt-0.5">
-              <Zap className="h-4 w-4 text-primary" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[11px] text-muted-foreground flex-wrap">
-                <span className="font-semibold uppercase tracking-wider text-primary">
-                  Up Next in Syllabus
-                </span>
-                <span>•</span>
-                <span className="truncate">{nextTopic.subjectName}</span>
-                <span>/</span>
-                <span className="truncate">{nextTopic.moduleName}</span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="h-9 w-9 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center shrink-0 mt-0.5">
+                <Zap className="h-4 w-4 text-primary" />
               </div>
-              <p className="text-sm sm:text-base font-semibold text-foreground truncate mt-0.5">
-                {nextTopic.topicName}
-              </p>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[11px] text-muted-foreground flex-wrap">
+                  <span className="font-semibold uppercase tracking-wider text-primary">
+                    {nextTopic.isActiveSubject
+                      ? "Continue Studying"
+                      : "Up Next in Syllabus"}
+                  </span>
+                  {nextTopic.isActiveSubject && nextTopic.activitySource && nextTopic.activitySource !== "syllabus" && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 border border-primary/20 px-2 py-0.5 text-[10px] font-medium text-primary">
+                      Recent: {formatActivityLabel(nextTopic.activitySource)}
+                      {nextTopicRelativeTime ? ` · ${nextTopicRelativeTime}` : ""}
+                    </span>
+                  )}
+                  <span>•</span>
+                  <span className="truncate text-foreground/85 font-medium">
+                    {nextTopic.subjectName}
+                  </span>
+                  <span>/</span>
+                  <span className="truncate">{nextTopic.moduleName}</span>
+                </div>
+                <p className="text-sm sm:text-base font-semibold text-foreground truncate mt-0.5">
+                  {nextTopic.topicName}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <Button variant="outline" size="sm" asChild className="h-8 text-xs border-white/10">
+                <Link href={`/progress?subject=${encodeURIComponent(nextTopic.subjectId)}`}>
+                  Open Module
+                </Link>
+              </Button>
+              {aiEnabled && (
+                <Button size="sm" asChild className="h-8 text-xs">
+                  <Link
+                    href={`/chat?study=1&subjectId=${encodeURIComponent(nextTopic.subjectId)}&moduleId=${encodeURIComponent(nextTopic.moduleId)}&topicId=${encodeURIComponent(nextTopic.topicId)}`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Study with Tutor
+                  </Link>
+                </Button>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <Button variant="outline" size="sm" asChild className="h-8 text-xs border-white/10">
-              <Link href="/progress">Open Module</Link>
-            </Button>
-            {aiEnabled && (
-              <Button size="sm" asChild className="h-8 text-xs">
-                <Link
-                  href={`/chat?study=1&subjectId=${encodeURIComponent(nextTopic.subjectId)}&moduleId=${encodeURIComponent(nextTopic.moduleId)}&topicId=${encodeURIComponent(nextTopic.topicId)}`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Study with Tutor
-                </Link>
-              </Button>
-            )}
-          </div>
+          {upNextTargets.length > 1 && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-white/[0.06]">
+              <span className="text-[10px] uppercase tracking-wider text-muted-foreground mr-1">
+                Active Subjects:
+              </span>
+              {upNextTargets.map((target) => {
+                const isSelected = target.subjectId === nextTopic.subjectId;
+                return (
+                  <button
+                    key={target.subjectId}
+                    type="button"
+                    onClick={() => setSelectedUpNextSubjectId(target.subjectId)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition-colors cursor-pointer border",
+                      isSelected
+                        ? "bg-white/[0.09] border-white/20 text-foreground font-medium"
+                        : "bg-white/[0.02] border-white/[0.06] text-muted-foreground hover:text-foreground hover:bg-white/[0.05]",
+                    )}
+                    title={`Up next: ${target.topicName}`}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: target.subjectColor || "#7C3AED" }}
+                    />
+                    <span className="truncate max-w-[160px]">
+                      {target.subjectCode || target.subjectName}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
