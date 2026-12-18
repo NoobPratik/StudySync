@@ -4,12 +4,15 @@ import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import {
   callAiChat,
+  callAiChatStream,
   computeAiBudgets,
   ensureNoteText,
   extractJsonFromAi,
   getUserAiConfig,
 } from "@/lib/ai";
 import { AI_PROMPTS } from "@/lib/ai-prompts";
+import { isLocalLlmBaseUrl } from "@/lib/local-llm-relay";
+import { createKeepaliveSseResponse } from "@/lib/sse-server";
 import { ensureActiveTerm } from "@/lib/terms";
 
 export async function GET() {
@@ -60,6 +63,61 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
+    const streamMode = body?.stream === true;
+    const allowBrowserRelay = body?.allowBrowserRelay === true;
+
+    if (body?.action === "commit_generate") {
+      const rawContent = typeof body.rawContent === "string" ? body.rawContent : "";
+      const model = typeof body.model === "string" ? body.model : null;
+      const subjectId = typeof body.subjectId === "string" ? body.subjectId : "";
+      const deckTitleFallback =
+        typeof body.deckTitleFallback === "string"
+          ? body.deckTitleFallback
+          : "Flashcards";
+      const sourceLabel =
+        typeof body.sourceLabel === "string" ? body.sourceLabel : "Course Notes";
+      const count = Math.max(4, Math.min(20, Number(body.count) || 10));
+
+      const aiDeck = extractJsonFromAi<{
+        deckTitle?: string;
+        cards?: Array<{ front: string; back: string; topicTag?: string }>;
+      }>(rawContent);
+
+      const cards = (aiDeck.cards || [])
+        .filter((c) => c.front?.trim() && c.back?.trim())
+        .slice(0, count);
+
+      if (cards.length === 0) {
+        return NextResponse.json(
+          { error: "AI returned no usable flashcards" },
+          { status: 400 },
+        );
+      }
+
+      const activeTerm = await ensureActiveTerm(user.id);
+      const deck = await prisma.flashcardDeck.create({
+        data: {
+          userId: user.id,
+          termId: activeTerm.id,
+          subjectId,
+          title: aiDeck.deckTitle?.trim() || deckTitleFallback,
+          source: sourceLabel,
+          cards: {
+            create: cards.map((c) => ({
+              front: c.front.trim(),
+              back: c.back.trim(),
+              topicTag: c.topicTag?.trim() || null,
+            })),
+          },
+        },
+        include: {
+          subject: { select: { id: true, name: true, code: true, color: true } },
+          cards: true,
+        },
+      });
+      return NextResponse.json({ deck, model }, { status: 201 });
+    }
+
     const parsed = generateDeckSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -176,7 +234,7 @@ export async function POST(request: NextRequest) {
       ),
     ]);
 
-    const budgets = computeAiBudgets(cfg.contextWindow);
+    const budgets = computeAiBudgets(cfg.contextWindow, cfg.model);
     const validNotes = hydratedNotes.filter(
       (n): n is typeof n & { text: string } => Boolean(n.text?.trim()),
     );
@@ -208,29 +266,6 @@ export async function POST(request: NextRequest) {
       noteContent,
     });
 
-    const { content, model } = await callAiChat({
-      userId: user.id,
-      logFeature: "flashcards_generate",
-      signal: request.signal,
-      ...aiRequest,
-    });
-
-    const aiDeck = extractJsonFromAi<{
-      deckTitle?: string;
-      cards?: Array<{ front: string; back: string; topicTag?: string }>;
-    }>(content);
-
-    const cards = (aiDeck.cards || [])
-      .filter((c) => c.front?.trim() && c.back?.trim())
-      .slice(0, count);
-
-    if (cards.length === 0) {
-      return NextResponse.json(
-        { error: "AI returned no usable flashcards" },
-        { status: 400 },
-      );
-    }
-
     const sourceLabel = selectedModule
       ? notes.length > 0
         ? `${selectedModule.name} • ${notes.map((n) => n.title).join(", ")}`.slice(0, 120)
@@ -240,34 +275,108 @@ export async function POST(request: NextRequest) {
           : scopedModules.map((m) => m.name).join(", ")
         ).slice(0, 120);
 
-    const activeTerm = await ensureActiveTerm(user.id);
-    const deck = await prisma.flashcardDeck.create({
-      data: {
-        userId: user.id,
-        termId: activeTerm.id,
-        subjectId: subject.id,
-        title:
-          title?.trim() ||
-          aiDeck.deckTitle?.trim() ||
-          (selectedModule
-            ? `${selectedModule.name} Flashcards`
-            : `${subject.name} Flashcards`),
-        source: sourceLabel || subject.name,
-        cards: {
-          create: cards.map((c) => ({
-            front: c.front.trim(),
-            back: c.back.trim(),
-            topicTag: c.topicTag?.trim() || null,
-          })),
+    const deckTitleFallback =
+      title?.trim() ||
+      (selectedModule
+        ? `${selectedModule.name} Flashcards`
+        : `${subject.name} Flashcards`);
+
+    const saveFlashcardDeck = async (rawContent: string, model: string | null) => {
+      const aiDeck = extractJsonFromAi<{
+        deckTitle?: string;
+        cards?: Array<{ front: string; back: string; topicTag?: string }>;
+      }>(rawContent);
+
+      const cards = (aiDeck.cards || [])
+        .filter((c) => c.front?.trim() && c.back?.trim())
+        .slice(0, count);
+
+      if (cards.length === 0) {
+        throw new Error("AI returned no usable flashcards");
+      }
+
+      const activeTerm = await ensureActiveTerm(user.id);
+      const deck = await prisma.flashcardDeck.create({
+        data: {
+          userId: user.id,
+          termId: activeTerm.id,
+          subjectId: subject.id,
+          title: title?.trim() || aiDeck.deckTitle?.trim() || deckTitleFallback,
+          source: sourceLabel || subject.name,
+          cards: {
+            create: cards.map((c) => ({
+              front: c.front.trim(),
+              back: c.back.trim(),
+              topicTag: c.topicTag?.trim() || null,
+            })),
+          },
         },
-      },
-      include: {
-        subject: { select: { id: true, name: true, code: true, color: true } },
-        cards: true,
-      },
+        include: {
+          subject: { select: { id: true, name: true, code: true, color: true } },
+          cards: true,
+        },
+      });
+
+      return { deck, model };
+    };
+
+    if (allowBrowserRelay && isLocalLlmBaseUrl(cfg.baseUrl)) {
+      return NextResponse.json({
+        relay: true,
+        commitAction: "commit_generate",
+        aiConfig: {
+          baseUrl: cfg.baseUrl,
+          model: cfg.model,
+          contextWindow: budgets.contextWindow,
+          timeoutSeconds: cfg.timeoutSeconds,
+          temperature: aiRequest.temperature ?? cfg.temperature,
+        },
+        relayRequest: {
+          messages: aiRequest.messages,
+          think: aiRequest.think,
+          temperature: aiRequest.temperature,
+          presencePenalty: aiRequest.presencePenalty,
+          repeatPenalty: aiRequest.repeatPenalty,
+          maxTokens: aiRequest.maxTokens,
+          jsonMode: true,
+        },
+        commitContext: {
+          subjectId: subject.id,
+          deckTitleFallback,
+          sourceLabel: sourceLabel || subject.name,
+          count,
+        },
+      });
+    }
+
+    if (streamMode) {
+      return createKeepaliveSseResponse(
+        request.signal,
+        async ({ sendEvent, sendProgress }) => {
+          sendProgress(`Generating ${count} flashcards for ${subject.name}...`);
+          const { content, model } = await callAiChatStream({
+            userId: user.id,
+            logFeature: "flashcards_generate",
+            signal: request.signal,
+            ...aiRequest,
+            onToken: (tok) => sendEvent("token", { text: tok }),
+            onThinking: (th) => sendEvent("thinking", { text: th }),
+          });
+          const result = await saveFlashcardDeck(content, model);
+          sendEvent("done", result);
+        },
+      );
+    }
+
+    const { content, model } = await callAiChat({
+      userId: user.id,
+      logFeature: "flashcards_generate",
+      signal: request.signal,
+      ...aiRequest,
     });
 
-    return NextResponse.json({ deck, model }, { status: 201 });
+    const result = await saveFlashcardDeck(content, model);
+    return NextResponse.json(result, { status: 201 });
   } catch (err) {
     return NextResponse.json(
       {

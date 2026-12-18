@@ -37,7 +37,9 @@ import { useAiStatus } from "@/hooks/use-ai-status";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
-import { safeReadJsonResponse } from "@/lib/sse-client";
+import { runLocalLlmChatRelay, type RelayChatMessage } from "@/lib/local-llm-relay";
+import { readSseStream, safeReadJsonResponse } from "@/lib/sse-client";
+import { postWithStreamOrRelay } from "@/lib/stream-or-relay-client";
 import { PyqUploadDialog } from "./pyq-upload-dialog";
 import type {
   PatternPracticeSet,
@@ -187,16 +189,114 @@ export function PatternsStudio() {
               action: "extract",
               subjectId: patSubjectId,
               replaceExisting,
+              stream: true,
+              allowBrowserRelay: true,
             }),
           });
+
+          const ct = String(res.headers.get("content-type") || "").toLowerCase();
+          if (res.ok && ct.includes("text/event-stream")) {
+            let doneRes: {
+              createdCount: number;
+              mergedCount: number;
+              papersAnalyzed: number;
+            } | null = null;
+            await readSseStream<
+              Record<string, unknown>,
+              {
+                createdCount: number;
+                mergedCount: number;
+                papersAnalyzed: number;
+              }
+            >(res, {
+              onDone: (d) => {
+                doneRes = d;
+              },
+            });
+            if (!doneRes) {
+              throw new Error("Pattern extraction stream ended unexpectedly");
+            }
+            return doneRes;
+          }
+
           const json = await safeReadJsonResponse<{
-            createdCount: number;
-            mergedCount: number;
-            papersAnalyzed: number;
+            relayExtract?: boolean;
+            subjectId?: string;
+            papersAnalyzed?: number;
+            chunks?: Array<{
+              samplePaperId: string;
+              messages: RelayChatMessage[];
+              aiConfig: {
+                baseUrl: string;
+                model: string;
+                contextWindow: number;
+                timeoutSeconds: number;
+                temperature: number;
+              };
+              relayRequest: {
+                think?: boolean;
+                temperature?: number;
+                maxTokens?: number;
+                jsonMode: boolean;
+              };
+            }>;
+            createdCount?: number;
+            mergedCount?: number;
             error?: string;
           }>(res);
           if (!res.ok) throw new Error(json.error || "Pattern extraction failed");
-          return json;
+
+          if (json.relayExtract && Array.isArray(json.chunks)) {
+            let createdCount = 0;
+            let mergedCount = 0;
+            for (const ch of json.chunks) {
+              const relayRes = await runLocalLlmChatRelay({
+                baseUrl: ch.aiConfig.baseUrl,
+                model: ch.aiConfig.model,
+                contextWindow: ch.aiConfig.contextWindow,
+                timeoutSeconds: ch.aiConfig.timeoutSeconds,
+                messages: ch.messages,
+                think: ch.relayRequest.think,
+                temperature: ch.relayRequest.temperature ?? ch.aiConfig.temperature,
+                maxTokens: ch.relayRequest.maxTokens,
+                jsonMode: ch.relayRequest.jsonMode,
+                signal,
+                onToken: () => {},
+              });
+              const commitRes = await fetch("/api/sample-papers/archetypes", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal,
+                body: JSON.stringify({
+                  action: "commit_extract_chunk",
+                  subjectId: json.subjectId || patSubjectId,
+                  samplePaperId: ch.samplePaperId,
+                  rawContent: relayRes.content,
+                }),
+              });
+              const commitJson = await safeReadJsonResponse<{
+                createdCount?: number;
+                mergedCount?: number;
+                error?: string;
+              }>(commitRes);
+              if (!commitRes.ok) {
+                throw new Error(commitJson.error || "Failed to save extracted patterns");
+              }
+              createdCount += commitJson.createdCount || 0;
+              mergedCount += commitJson.mergedCount || 0;
+            }
+            return {
+              createdCount,
+              mergedCount,
+              papersAnalyzed: json.papersAnalyzed || 0,
+            };
+          }
+
+          return {
+            createdCount: json.createdCount || 0,
+            mergedCount: json.mergedCount || 0,
+            papersAnalyzed: json.papersAnalyzed || 0,
+          };
         },
         onComplete: (res) => {
           toast.success(
@@ -219,23 +319,18 @@ export function PatternsStudio() {
     setActivePracticeSourceIds(targetIds);
     const diff = overrideDifficulty || practiceDifficulty;
     try {
-      const res = await fetch("/api/sample-papers/archetypes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const json = await postWithStreamOrRelay<{
+        practiceSet: PatternPracticeSet;
+      }>({
+        url: "/api/sample-papers/archetypes",
+        body: {
           action: "practice",
           subjectId: patSubjectId,
           archetypeIds: targetIds,
           count: practiceCount,
           difficulty: diff,
-        }),
+        },
       });
-      const json = await safeReadJsonResponse<{
-        practiceSet: PatternPracticeSet;
-        error?: string;
-      }>(res);
-      if (!res.ok)
-        throw new Error(json.error || "Could not generate practice problems");
       setActivePracticeSet(json.practiceSet);
       setPracticeSolutionsOpen({});
     } catch (err) {

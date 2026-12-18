@@ -39,6 +39,7 @@ import { cn, formatDate } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 import { safeReadJsonResponse } from "@/lib/sse-client";
+import { postWithStreamOrRelay } from "@/lib/stream-or-relay-client";
 import type { FlashcardDeck, Subject } from "./types";
 
 export function FlashcardsStudio() {
@@ -175,21 +176,15 @@ export function FlashcardsStudio() {
         actionLabel: "Study Deck",
         actionHref: "/practice/flashcards",
         run: async (signal) => {
-          const res = await fetch("/api/flashcards", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+          const json = await postWithStreamOrRelay<{ deck: FlashcardDeck }>({
+            url: "/api/flashcards",
             signal,
-            body: JSON.stringify({
+            body: {
               subjectId: fcSubjectId,
               moduleId: fcModuleId === "ALL" ? null : fcModuleId,
               count: fcCount,
-            }),
+            },
           });
-          const json = await safeReadJsonResponse<{
-            deck: FlashcardDeck;
-            error?: string;
-          }>(res);
-          if (!res.ok) throw new Error(json.error || "Failed to generate deck");
           return json.deck as FlashcardDeck;
         },
         onComplete: (deck) => {
