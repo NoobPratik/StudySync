@@ -122,13 +122,14 @@ model AiConfig {
   id                 String  @id @default(cuid())
   userId             String  @unique
   aiEnabled          Boolean @default(true) // Master toggle: disable all AI features to use purely as notes & deadline manager
-  baseUrl            String  @default("http://localhost:11434/v1")
+  apiFormat          String  @default("auto") // auto | openai | openai_responses | anthropic | gemini | ollama
+  baseUrl            String  @default("")
   apiKey             String?
-  providerApiKeys    String? // JSON map of providerKey -> saved API key so switching between Gemini/OpenAI/Local preserves keys
+  providerApiKeys    String? // JSON map of providerKey -> saved API key so switching between APIs preserves keys
   savedPresets         String? // JSON array of user-saved AI presets
-  hiddenBuiltinPresets String? // JSON array of hidden built-in preset IDs
-  activePresetId       String? // Currently active built-in or custom preset ID
-  model              String  @default("qwen3.5:9b")
+  hiddenBuiltinPresets String? // Legacy unused column kept for non-destructive schema compatibility
+  activePresetId       String? // Currently active custom preset ID
+  model              String  @default("")
   fastModel          String? // Optional smaller/faster model for categorization & quick extraction
   contextWindow      Int     @default(32768) // Model usable context window in tokens (e.g. 32768, 65536, 131072, 262144)
   timeoutSeconds     Int     @default(300) // Extended timeout for local hybrid/GPU inference

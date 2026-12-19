@@ -3,6 +3,7 @@ import {
   type RelayChatMessage,
   type RelayToolDefinition,
 } from "./local-llm-relay";
+import type { AiApiFormat } from "./ai-protocol";
 import { readSseStream, safeReadJsonResponse } from "./sse-client";
 
 export interface RelayDirectivePayload {
@@ -10,6 +11,7 @@ export interface RelayDirectivePayload {
   commitAction: string;
   aiConfig: {
     baseUrl: string;
+    apiFormat?: AiApiFormat;
     model: string;
     contextWindow: number;
     timeoutSeconds: number;
@@ -88,6 +90,7 @@ export async function postWithStreamOrRelay<TResult = Record<string, unknown>>(o
     );
     const relayRes = await runLocalLlmChatRelay({
       baseUrl: data.aiConfig.baseUrl,
+      apiFormat: data.aiConfig.apiFormat,
       model: data.aiConfig.model,
       contextWindow: data.aiConfig.contextWindow,
       timeoutSeconds: data.aiConfig.timeoutSeconds,

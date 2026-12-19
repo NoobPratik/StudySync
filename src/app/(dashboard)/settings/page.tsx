@@ -20,8 +20,6 @@ import {
   BookmarkPlus,
   Trash2,
   KeyRound,
-  X,
-  RotateCcw,
   Palette,
   AlertTriangle,
   Copy,
@@ -41,11 +39,19 @@ import { OnlinePrivacySettingsCard } from "@/components/online-privacy-settings-
 import { StudioSwitch } from "@/components/ui/studio-controls";
 import { StudioCustomizerPanel } from "@/components/theme-customizer";
 import {
-  BUILTIN_AI_PRESETS,
   formatContextShort,
   getProviderKeyFromBaseUrl,
   type AiPreset,
 } from "@/lib/ai-presets";
+import {
+  AI_API_FORMATS,
+  buildChatEndpointUrl,
+  getAiApiFormatOption,
+  normalizeAiApiFormat,
+  resolveEffectiveApiFormat,
+  sanitizeAiBaseUrl,
+  type AiApiFormat,
+} from "@/lib/ai-protocol";
 import {
   fetchBrowserLocalModels,
   getLocalCorsSetupInstructions,
@@ -150,7 +156,8 @@ export default function SettingsPage() {
   const [longBreakMinutes, setLongBreakMinutes] = useState(15);
 
   const [aiEnabled, setAiEnabled] = useState(true);
-  const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
+  const [apiFormat, setApiFormat] = useState<AiApiFormat>("auto");
+  const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [maskedApiKey, setMaskedApiKey] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
@@ -158,11 +165,10 @@ export default function SettingsPage() {
     Record<string, { hasKey: boolean; maskedKey: string }>
   >({});
   const [savedPresets, setSavedPresets] = useState<AiPreset[]>([]);
-  const [hiddenBuiltinPresets, setHiddenBuiltinPresets] = useState<string[]>([]);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [newPresetName, setNewPresetName] = useState("");
   const [savingPreset, setSavingPreset] = useState(false);
-  const [model, setModel] = useState("qwen3.5:9b");
+  const [model, setModel] = useState("");
   const [fastModel, setFastModel] = useState("");
   const [contextWindow, setContextWindow] = useState(32768);
   const [timeoutSeconds, setTimeoutSeconds] = useState(300);
@@ -248,8 +254,9 @@ export default function SettingsPage() {
       .then((data) => {
         if (!active || !data?.config) return;
         setAiEnabled(data.config.aiEnabled !== false);
-        setBaseUrl(data.config.baseUrl || "http://localhost:11434/v1");
-        setModel(data.config.model || "qwen3.5:9b");
+        setApiFormat(normalizeAiApiFormat(data.config.apiFormat));
+        setBaseUrl(data.config.baseUrl || "");
+        setModel(data.config.model || "");
         setFastModel(data.config.fastModel || "");
         setContextWindow(data.config.contextWindow ?? 32768);
         setTimeoutSeconds(data.config.timeoutSeconds ?? 300);
@@ -257,7 +264,6 @@ export default function SettingsPage() {
         setMaskedApiKey(data.config.maskedApiKey || "");
         setProviderKeyStatus(data.config.providerKeyStatus || {});
         setSavedPresets(data.config.savedPresets || []);
-        setHiddenBuiltinPresets(data.config.hiddenBuiltinPresets || []);
         setActivePresetId(data.config.activePresetId || null);
         setCustomInstructions(data.config.customInstructions || "");
         setTemperature(data.config.temperature ?? 0.4);
@@ -296,8 +302,8 @@ export default function SettingsPage() {
     maskedApiKey?: string;
     providerKeyStatus?: Record<string, { hasKey: boolean; maskedKey: string }>;
     savedPresets?: AiPreset[];
-    hiddenBuiltinPresets?: string[];
     activePresetId?: string | null;
+    apiFormat?: AiApiFormat;
     baseUrl?: string;
     model?: string;
     fastModel?: string;
@@ -309,12 +315,12 @@ export default function SettingsPage() {
     setMaskedApiKey(cfgData.maskedApiKey || "");
     if (cfgData.providerKeyStatus) setProviderKeyStatus(cfgData.providerKeyStatus);
     if (cfgData.savedPresets) setSavedPresets(cfgData.savedPresets);
-    if (cfgData.hiddenBuiltinPresets) setHiddenBuiltinPresets(cfgData.hiddenBuiltinPresets);
     if (cfgData.activePresetId !== undefined) {
       setActivePresetId(cfgData.activePresetId || null);
     }
-    if (cfgData.baseUrl) setBaseUrl(cfgData.baseUrl);
-    if (cfgData.model) setModel(cfgData.model);
+    if (cfgData.apiFormat) setApiFormat(normalizeAiApiFormat(cfgData.apiFormat));
+    if (cfgData.baseUrl !== undefined) setBaseUrl(cfgData.baseUrl);
+    if (cfgData.model !== undefined) setModel(cfgData.model);
     if (cfgData.fastModel !== undefined) setFastModel(cfgData.fastModel || "");
     if (cfgData.contextWindow) setContextWindow(cfgData.contextWindow);
     if (cfgData.timeoutSeconds) setTimeoutSeconds(cfgData.timeoutSeconds);
@@ -322,6 +328,7 @@ export default function SettingsPage() {
   }
 
   function applyPresetDraft(p: AiPreset) {
+    setApiFormat(normalizeAiApiFormat(p.apiFormat));
     setBaseUrl(p.baseUrl);
     setModel(p.model);
     setFastModel(p.fastModel || "");
@@ -330,13 +337,13 @@ export default function SettingsPage() {
     setTemperature(p.temperature ?? 0.4);
     setActivePresetId(p.id);
     setApiKey("");
+    setBrowserTestResult(null);
     const pk = getProviderKeyFromBaseUrl(p.baseUrl);
     const savedKey = providerKeyStatus[pk];
     setHasApiKey(Boolean(savedKey?.hasKey));
     setMaskedApiKey(savedKey?.maskedKey || "");
     toast.info(
-      p.hint ||
-        `Loaded "${p.name}"${savedKey?.hasKey ? " (saved API key restored)" : ""} — click Save AI Settings to activate.`,
+      `Loaded "${p.name}"${savedKey?.hasKey ? " (saved API key restored)" : ""} — click Save AI Settings to activate.`,
     );
   }
 
@@ -352,7 +359,8 @@ export default function SettingsPage() {
     try {
       const payload: Record<string, unknown> = {
         aiEnabled: nextAiEnabled,
-        baseUrl: baseUrl.trim(),
+        apiFormat,
+        baseUrl: sanitizeAiBaseUrl(baseUrl),
         model: model.trim(),
         fastModel: fastModel.trim() || null,
         activePresetId,
@@ -412,7 +420,8 @@ export default function SettingsPage() {
           action: "save_preset",
           preset: {
             name: cleanName,
-            baseUrl: baseUrl.trim(),
+            apiFormat,
+            baseUrl: sanitizeAiBaseUrl(baseUrl),
             model: model.trim(),
             fastModel: fastModel.trim() || "",
             contextWindow: Math.max(
@@ -460,32 +469,6 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleBuiltinPresetVisibility(
-    action: "hide_builtin_preset" | "hide_all_builtin_presets" | "restore_builtin_presets",
-    presetId?: string,
-  ) {
-    try {
-      const res = await fetch("/api/ai/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, presetId }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to update presets");
-      if (json.config) syncConfigFromResponse(json.config);
-      window.dispatchEvent(new CustomEvent("ai-config-updated"));
-      toast.success(
-        action === "restore_builtin_presets"
-          ? "Built-in presets restored"
-          : action === "hide_all_builtin_presets"
-            ? "Hidden all built-in presets — showing saved presets only"
-            : "Built-in preset removed",
-      );
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update presets");
-    }
-  }
-
   async function copySnippet(id: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -502,11 +485,16 @@ export default function SettingsPage() {
   async function fetchModels() {
     setFetchingModels(true);
     try {
-      const trimmedBase = baseUrl.trim();
+      const trimmedBase = sanitizeAiBaseUrl(baseUrl);
+      if (!trimmedBase) {
+        toast.error("Enter an API Base URL first");
+        return;
+      }
       if (isLocalLlmBaseUrl(trimmedBase)) {
         try {
           const localRes = await fetchBrowserLocalModels({
             baseUrl: trimmedBase,
+            apiFormat,
             apiKey: apiKey.trim() || null,
           });
           setAvailableModels(localRes.models);
@@ -533,6 +521,7 @@ export default function SettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "list_models",
+          apiFormat,
           baseUrl: trimmedBase,
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         }),
@@ -565,7 +554,8 @@ export default function SettingsPage() {
     setBrowserTestResult(null);
     try {
       const result = await testBrowserLocalLlmConnection({
-        baseUrl: baseUrl.trim(),
+        baseUrl: sanitizeAiBaseUrl(baseUrl),
+        apiFormat,
         model: model.trim(),
         apiKey: apiKey.trim() || null,
         timeoutSeconds,
@@ -948,13 +938,13 @@ export default function SettingsPage() {
                 <div className="space-y-0.5">
                   <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
                     <Cpu className="h-4 w-4 text-primary" />
-                    Multi-Model AI Engine
+                    AI Engine
                   </h2>
                   <p className="text-xs text-muted-foreground">
-                    Connect any OpenAI-compatible runtime (Colibri, llama.cpp, Ollama, Groq, Gemini, OpenRouter, or OpenAI).
+                    Connect any compatible AI API — OpenAI Chat/Responses, Anthropic Messages, Gemini Native, or Ollama — local or cloud.
                   </p>
                 </div>
-                <Badge>Dual-Tier Routing</Badge>
+                <Badge>Multi-API Compatible</Badge>
               </div>
 
               <div className="p-6">
@@ -1003,104 +993,14 @@ export default function SettingsPage() {
                     }
                   >
                     <div className="space-y-3">
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <Label className="text-xs text-muted-foreground">
-                            Quick Provider Presets (keys are remembered per provider)
-                          </Label>
-                          <div className="flex items-center gap-2">
-                            {hiddenBuiltinPresets.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleBuiltinPresetVisibility("restore_builtin_presets")
-                                }
-                                className="text-[11px] text-accent hover:text-primary inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <RotateCcw className="h-3 w-3" />
-                                Restore built-ins ({hiddenBuiltinPresets.length})
-                              </button>
-                            )}
-                            {BUILTIN_AI_PRESETS.some(
-                              (p) => !hiddenBuiltinPresets.includes(p.id),
-                            ) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleBuiltinPresetVisibility("hide_all_builtin_presets")
-                                }
-                                className="text-[11px] text-muted-foreground hover:text-rose-400 cursor-pointer"
-                              >
-                                Remove all built-ins
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {BUILTIN_AI_PRESETS.some(
-                          (p) => !hiddenBuiltinPresets.includes(p.id),
-                        ) ? (
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {BUILTIN_AI_PRESETS.filter(
-                              (p) => !hiddenBuiltinPresets.includes(p.id),
-                            ).map((p) => {
-                              const pk = getProviderKeyFromBaseUrl(p.baseUrl);
-                              const keySaved = Boolean(providerKeyStatus[pk]?.hasKey);
-                              const isActive =
-                                activePresetId === p.id ||
-                                (!activePresetId && baseUrl === p.baseUrl && model === p.model);
-                              return (
-                                <div
-                                  key={p.id}
-                                  className={cn(
-                                    "inline-flex items-center rounded-lg border text-xs transition-colors overflow-hidden",
-                                    isActive
-                                      ? "border-primary bg-primary/20 text-foreground"
-                                      : "border-glass-border bg-input/60 text-muted-foreground hover:text-foreground",
-                                  )}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => applyPresetDraft(p)}
-                                    className="px-2.5 py-1.5 inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <span>{p.name}</span>
-                                    {keySaved && (
-                                      <KeyRound className="h-3 w-3 text-emerald-400" />
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleBuiltinPresetVisibility(
-                                        "hide_builtin_preset",
-                                        p.id,
-                                      )
-                                    }
-                                    className="px-1.5 py-1.5 border-l border-white/[0.08] text-muted-foreground hover:text-rose-400 cursor-pointer"
-                                    title="Remove built-in preset"
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <p className="text-[11px] text-muted-foreground italic">
-                            Built-in presets hidden — showing only your saved presets below.
-                          </p>
-                        )}
-                      </div>
-
                       <div className="rounded-xl border border-glass-border bg-white/[0.02] p-3.5 space-y-2.5">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div>
                             <Label className="text-xs font-semibold">
-                              Saved Custom Presets
+                              Saved Presets
                             </Label>
                             <p className="text-[11px] text-muted-foreground">
-                              Save configurations here to switch between them directly from AI Tutor&apos;s bottom bar.
+                              Save your own API configurations here to switch between them directly from AI Tutor. API keys are remembered per endpoint.
                             </p>
                           </div>
                         </div>
@@ -1111,6 +1011,9 @@ export default function SettingsPage() {
                               const pk = getProviderKeyFromBaseUrl(p.baseUrl);
                               const keySaved = Boolean(providerKeyStatus[pk]?.hasKey);
                               const isActive = activePresetId === p.id;
+                              const fmtOpt = getAiApiFormatOption(
+                                normalizeAiApiFormat(p.apiFormat),
+                              );
                               return (
                                 <div
                                   key={p.id}
@@ -1127,8 +1030,8 @@ export default function SettingsPage() {
                                     className="px-2.5 py-1.5 inline-flex items-center gap-1.5 cursor-pointer"
                                   >
                                     <span className="font-medium">{p.name}</span>
-                                    <span className="text-[10px] font-mono opacity-75">
-                                      {formatContextShort(p.contextWindow)}
+                                    <span className="text-[10px] font-mono opacity-70">
+                                      {fmtOpt.shortLabel} · {formatContextShort(p.contextWindow)}
                                     </span>
                                     {keySaved && (
                                       <KeyRound className="h-3 w-3 text-emerald-400" />
@@ -1150,7 +1053,7 @@ export default function SettingsPage() {
 
                         <div className="flex items-center gap-2">
                           <Input
-                            placeholder="Name current setup (e.g. Qwen 4 64K Local, Gemini Flash)..."
+                            placeholder="Name current setup (e.g. Strata Local, OpenAI, Anthropic)..."
                             value={newPresetName}
                             onChange={(e) => setNewPresetName(e.target.value)}
                             className="h-8 text-xs"
@@ -1160,7 +1063,7 @@ export default function SettingsPage() {
                             size="sm"
                             variant="outline"
                             className="h-8 text-xs shrink-0 gap-1.5"
-                            disabled={savingPreset || !newPresetName.trim()}
+                            disabled={savingPreset || !newPresetName.trim() || !baseUrl.trim() || !model.trim()}
                             onClick={handleSavePreset}
                           >
                             {savingPreset ? (
@@ -1174,11 +1077,58 @@ export default function SettingsPage() {
                       </div>
                     </div>
 
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <Label className="text-xs font-semibold">
+                          API Format / Protocol
+                        </Label>
+                        {baseUrl.trim() && (
+                          <span className="text-[11px] text-muted-foreground">
+                            Active:{" "}
+                            <span className="text-accent font-medium">
+                              {
+                                getAiApiFormatOption(
+                                  resolveEffectiveApiFormat(baseUrl, apiFormat),
+                                ).label
+                              }
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {AI_API_FORMATS.map((fmt) => {
+                          const selected = apiFormat === fmt.id;
+                          return (
+                            <button
+                              key={fmt.id}
+                              type="button"
+                              onClick={() => {
+                                setApiFormat(fmt.id);
+                                setActivePresetId(null);
+                                setBrowserTestResult(null);
+                              }}
+                              className={cn(
+                                "px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer",
+                                selected
+                                  ? "border-primary bg-primary/20 text-foreground font-medium"
+                                  : "border-glass-border bg-input/60 text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {fmt.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {getAiApiFormatOption(apiFormat).description}
+                      </p>
+                    </div>
+
                     <div className="space-y-1.5">
                       <Label htmlFor="ai-base-url">API Base URL</Label>
                       <Input
                         id="ai-base-url"
-                        placeholder="http://localhost:11434/v1"
+                        placeholder={getAiApiFormatOption(apiFormat).urlPlaceholder}
                         value={baseUrl}
                         onChange={(e) => {
                           const nextUrl = e.target.value;
@@ -1190,8 +1140,25 @@ export default function SettingsPage() {
                           setHasApiKey(Boolean(savedKey?.hasKey));
                           setMaskedApiKey(savedKey?.maskedKey || "");
                         }}
-                        required
+                        onBlur={() => {
+                          const cleaned = sanitizeAiBaseUrl(baseUrl);
+                          if (cleaned && cleaned !== baseUrl) setBaseUrl(cleaned);
+                        }}
+                        required={aiEnabled}
                       />
+                      {baseUrl.trim() && (
+                        <p className="text-[11px] text-muted-foreground font-mono break-all">
+                          Endpoint: POST{" "}
+                          <span className="text-foreground/90">
+                            {buildChatEndpointUrl(
+                              baseUrl,
+                              resolveEffectiveApiFormat(baseUrl, apiFormat),
+                              model.trim() || "{model}",
+                              false,
+                            )}
+                          </span>
+                        </p>
+                      )}
                     </div>
 
                     {isLocalLlmBaseUrl(baseUrl) && (
@@ -1360,13 +1327,14 @@ export default function SettingsPage() {
                         </div>
                         <Input
                           id="ai-model"
+                          placeholder={getAiApiFormatOption(apiFormat).modelPlaceholder}
                           value={model}
                           onFocus={() => setPickingFor("primary")}
                           onChange={(e) => {
                             setModel(e.target.value);
                             setActivePresetId(null);
                           }}
-                          required
+                          required={aiEnabled}
                         />
                       </div>
 

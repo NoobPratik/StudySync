@@ -374,6 +374,7 @@ export async function POST(request: NextRequest) {
         commitAction: "commit_generate",
         aiConfig: {
           baseUrl: cfg.baseUrl,
+          apiFormat: cfg.apiFormat,
           model: cfg.model,
           contextWindow: budgets.contextWindow,
           timeoutSeconds: cfg.timeoutSeconds,

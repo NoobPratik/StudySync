@@ -2,6 +2,10 @@ import "server-only";
 import { prisma } from "./prisma";
 import { ensureNoteText, getUserAiConfig } from "./ai";
 import { getProviderKeyFromBaseUrl } from "./ai-presets";
+import {
+  buildEmbeddingsEndpointUrls,
+  resolveEffectiveApiFormat,
+} from "./ai-protocol";
 import { cleanExtractedDocumentText, stripNulBytes } from "./text-sanitize";
 
 export const LOCAL_EMBEDDING_MODEL = "local-tfidf-ngram-v1";
@@ -555,8 +559,9 @@ async function tryOpenAiCompatibleEmbeddings(
   texts: string[],
   headers: Record<string, string>,
   timeoutMs: number,
+  endpointOverride?: string,
 ): Promise<number[][] | null> {
-  const endpoint = `${baseUrl.replace(/\/+$/, "")}/embeddings`;
+  const endpoint = endpointOverride || `${baseUrl.replace(/\/+$/, "")}/embeddings`;
   const batchSize = 24;
   const allVectors: number[][] = [];
 
@@ -626,11 +631,15 @@ export async function generateEmbeddingsForTexts(
   }
 
   const providerKey = getProviderKeyFromBaseUrl(baseUrl);
-  // Providers known not to expose embeddings unless overridden
+  const effectiveFormat = resolveEffectiveApiFormat(baseUrl, cfg.apiFormat);
+  // Providers known not to expose OpenAI-style embeddings unless overridden
   if (
     !process.env.EMBEDDING_BASE_URL &&
     !process.env.EMBEDDING_MODEL &&
-    (providerKey === "groq" || providerKey === "anthropic")
+    (providerKey === "groq" ||
+      providerKey === "anthropic" ||
+      effectiveFormat === "anthropic" ||
+      effectiveFormat === "gemini")
   ) {
     return localFallback();
   }
@@ -643,7 +652,7 @@ export async function generateEmbeddingsForTexts(
   }
 
   let candidateModel = process.env.EMBEDDING_MODEL?.trim() || "";
-  const isOllama = isOllamaBaseUrl(baseUrl, providerKey);
+  const isOllama = effectiveFormat === "ollama" || isOllamaBaseUrl(baseUrl, providerKey);
 
   if (!candidateModel) {
     if (providerKey === "openai") {
@@ -700,13 +709,21 @@ export async function generateEmbeddingsForTexts(
       providerKey === "openai" || providerKey === "gemini" || providerKey === "openrouter"
         ? 10000
         : 4500;
-    vectors = await tryOpenAiCompatibleEmbeddings(
+    const candidateEndpoints = buildEmbeddingsEndpointUrls(
       baseUrl,
-      candidateModel,
-      texts,
-      headers,
-      timeoutMs,
+      effectiveFormat,
     );
+    for (const ep of candidateEndpoints) {
+      vectors = await tryOpenAiCompatibleEmbeddings(
+        baseUrl,
+        candidateModel,
+        texts,
+        headers,
+        timeoutMs,
+        ep,
+      );
+      if (vectors) break;
+    }
   }
 
   if (!vectors) {

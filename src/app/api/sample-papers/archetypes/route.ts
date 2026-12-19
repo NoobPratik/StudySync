@@ -239,6 +239,7 @@ export async function POST(request: NextRequest) {
           commitAction: "commit_practice",
           aiConfig: {
             baseUrl: cfg.baseUrl,
+            apiFormat: cfg.apiFormat,
             model: cfg.model,
             contextWindow: cfg.contextWindow,
             timeoutSeconds: cfg.timeoutSeconds,
@@ -499,6 +500,7 @@ export async function POST(request: NextRequest) {
         messages: Array<{ role: "system" | "user"; content: unknown }>;
         aiConfig: {
           baseUrl: string;
+          apiFormat?: string;
           model: string;
           contextWindow: number;
           timeoutSeconds: number;
@@ -542,6 +544,7 @@ export async function POST(request: NextRequest) {
             messages: aiReq.messages as Array<{ role: "system" | "user"; content: unknown }>,
             aiConfig: {
               baseUrl: cfg.baseUrl,
+              apiFormat: cfg.apiFormat,
               model: aiReq.tier === "fast" && cfg.fastModel?.trim() ? cfg.fastModel.trim() : cfg.model,
               contextWindow: budgets.contextWindow,
               timeoutSeconds: cfg.timeoutSeconds,

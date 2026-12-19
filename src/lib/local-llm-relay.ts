@@ -5,6 +5,24 @@ import {
   scaleTokensForProfile,
   type ModelMetadata,
 } from "./model-capabilities";
+import {
+  buildAiAuthHeaders,
+  buildAiModelsHeaders,
+  buildAnthropicRequestBody,
+  buildChatEndpointUrl,
+  buildFallbackOpenAiEndpointUrl,
+  buildGeminiRequestBody,
+  buildModelsEndpointUrls,
+  buildOpenAiResponsesRequestBody,
+  extractModelsFromApiResponse,
+  getOllamaRootUrlFromBase,
+  parseAnthropicNonStreamResponse,
+  parseGeminiNonStreamResponse,
+  parseOpenAiResponsesNonStreamResponse,
+  resolveEffectiveApiFormat,
+  sanitizeAiBaseUrl,
+  type AiApiFormat,
+} from "./ai-protocol";
 
 export interface RelayToolDefinition {
   type: "function";
@@ -158,12 +176,12 @@ export function getLocalCorsSetupInstructions(
 ): LocalCorsSetupItem[] {
   return [
     {
-      id: "ollama",
-      title: "Ollama",
-      badge: "Port 11434",
+      id: "openai-compatible",
+      title: "Strata / llama.cpp / vLLM",
+      badge: "OpenAI API",
       description:
-        "Allow browser origins via OLLAMA_ORIGINS before starting Ollama (or add it to your systemd/macOS service env).",
-      command: `OLLAMA_ORIGINS='*' ollama serve`,
+        "Ensure your local server exposes an OpenAI-compatible API (e.g. http://127.0.0.1:8080/v1) and enables CORS for browser access when served over HTTPS.",
+      command: `llama-server -m model.gguf --port 8080 --cors\n# or vLLM:\nvllm serve <model> --port 8000 --allowed-origins '["${origin}","*"]'`,
     },
     {
       id: "lmstudio",
@@ -173,19 +191,19 @@ export function getLocalCorsSetupInstructions(
         "Open Developer (Local Server) -> Server Settings -> turn ON 'Enable CORS' before starting the server.",
     },
     {
-      id: "llamacpp-vllm",
-      title: "llama.cpp / vLLM",
-      badge: "Port 8080 / 8000",
+      id: "ollama",
+      title: "Ollama",
+      badge: "Port 11434",
       description:
-        "Start llama-server with --cors (or vLLM with --allowed-origins) so browser preflight OPTIONS requests succeed.",
-      command: `llama-server -m model.gguf --port 8080 --cors\n# or vLLM:\nvllm serve <model> --port 8000 --allowed-origins '["${origin}","*"]'`,
+        "Allow browser origins via OLLAMA_ORIGINS before starting Ollama (or add it to your systemd/macOS service env).",
+      command: `OLLAMA_ORIGINS='*' ollama serve`,
     },
     {
       id: "chrome-pna",
       title: "Chrome Local Network Access",
       badge: "Browser Permission",
       description:
-        "If prompted by Chrome, click Allow for Local Network Access. You can also click the site settings icon in the address bar -> Site settings -> Local network access -> Allow.",
+        "If prompted by Chrome, click Allow for Local Network Access. You can also open site settings in the address bar -> Local network access -> Allow.",
     },
   ];
 }
@@ -410,101 +428,64 @@ function createAbortWithTimeout(
 
 export async function fetchBrowserLocalModels(options: {
   baseUrl: string;
+  apiFormat?: AiApiFormat;
   apiKey?: string | null;
   timeoutMs?: number;
 }): Promise<{
   models: string[];
   modelMeta: Record<string, ModelMetadata>;
 }> {
-  const fetchBase = normalizeLocalFetchBaseUrl(options.baseUrl);
-  const isOllama = isOllamaBaseUrl(fetchBase);
+  const fetchBase = sanitizeAiBaseUrl(
+    normalizeLocalFetchBaseUrl(options.baseUrl),
+  );
+  const effectiveFormat = resolveEffectiveApiFormat(fetchBase, options.apiFormat);
+  const isOllama = effectiveFormat === "ollama";
   const timeoutMs = options.timeoutMs ?? 12000;
   const { signal, cleanup } = createAbortWithTimeout(undefined, timeoutMs);
 
-  const headers: Record<string, string> = {};
-  if (options.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${options.apiKey.trim()}`;
-  }
+  const headers = buildAiModelsHeaders(effectiveFormat, options.apiKey, {
+    isBrowser: true,
+  });
 
   try {
     const models: string[] = [];
     const modelMeta: Record<string, ModelMetadata> = {};
+    const candidateUrls = buildModelsEndpointUrls(fetchBase, effectiveFormat);
 
-    try {
-      const res = await fetch(`${fetchBase}/models`, {
-        method: "GET",
-        headers,
-        signal,
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          data?: Array<{
-            id?: string;
-            context_length?: number;
-            max_model_len?: number;
-            meta?: { n_ctx_train?: number };
-          }>;
-          models?: Array<{ name?: string; id?: string; context_length?: number }>;
-        };
-
-        for (const m of data.data || []) {
-          if (!m.id) continue;
-          models.push(m.id);
-          const ctx =
-            m.context_length || m.max_model_len || m.meta?.n_ctx_train;
-          if (typeof ctx === "number" && ctx >= 2048) {
-            modelMeta[m.id] = { contextWindow: ctx };
-          }
+    let lastErr: unknown = null;
+    for (const url of candidateUrls) {
+      try {
+        const res = await fetch(url, {
+          method: "GET",
+          headers,
+          signal,
+        });
+        if (!res.ok) {
+          if (res.status === 404) continue;
+          throw new Error(`HTTP ${res.status} from ${url}`);
         }
-        if (models.length === 0) {
-          for (const m of data.models || []) {
-            const id = m.id || m.name || "";
-            if (!id) continue;
-            models.push(id);
-            if (
-              typeof m.context_length === "number" &&
-              m.context_length >= 2048
-            ) {
-              modelMeta[id] = { contextWindow: m.context_length };
-            }
-          }
+        const data = await res.json();
+        const extracted = extractModelsFromApiResponse(data, effectiveFormat);
+        for (const id of extracted.models) {
+          if (!models.includes(id)) models.push(id);
         }
+        for (const [id, ctx] of Object.entries(extracted.contextLengths)) {
+          modelMeta[id] = { ...(modelMeta[id] || {}), contextWindow: ctx };
+        }
+        break;
+      } catch (err) {
+        lastErr = err;
+        const info = classifyLocalFetchError(err, options.baseUrl);
+        if (info.isCorsOrNetwork) throw err;
       }
-    } catch (err) {
-      if (!isOllama) throw err;
     }
 
-    if (models.length === 0 && isOllama) {
-      const tagsRes = await fetch(`${getOllamaRootUrl(fetchBase)}/api/tags`, {
-        method: "GET",
-        signal,
-      });
-      if (!tagsRes.ok) {
-        throw new Error(`HTTP ${tagsRes.status} from Ollama /api/tags`);
-      }
-      const tagsJson = (await tagsRes.json()) as {
-        models?: Array<{
-          name?: string;
-          model?: string;
-          details?: { parameter_size?: string; family?: string };
-        }>;
-      };
-      for (const m of tagsJson.models || []) {
-        const id = m.name || m.model || "";
-        if (!id) continue;
-        models.push(id);
-        if (m.details?.parameter_size || m.details?.family) {
-          modelMeta[id] = {
-            ...(modelMeta[id] || {}),
-            ...(m.details.parameter_size ? { parameterSize: m.details.parameter_size } : {}),
-            ...(m.details.family ? { family: m.details.family } : {}),
-          };
-        }
-      }
+    if (models.length === 0 && !isOllama && lastErr) {
+      throw lastErr;
     }
 
     if (isOllama && models.length > 0) {
-      const ollamaRoot = getOllamaRootUrl(fetchBase);
+      const ollamaRoot = getOllamaRootUrlFromBase(fetchBase);
       await Promise.all(
         models.slice(0, 16).map(async (id) => {
           try {
@@ -537,6 +518,7 @@ export async function fetchBrowserLocalModels(options: {
 
 export async function testBrowserLocalLlmConnection(options: {
   baseUrl: string;
+  apiFormat?: AiApiFormat;
   model: string;
   apiKey?: string | null;
   timeoutSeconds?: number;
@@ -551,8 +533,11 @@ export async function testBrowserLocalLlmConnection(options: {
   errorInfo?: LocalLlmErrorInfo;
 }> {
   const startedAt = performance.now();
-  const fetchBase = normalizeLocalFetchBaseUrl(options.baseUrl);
-  const isOllama = isOllamaBaseUrl(fetchBase);
+  const fetchBase = sanitizeAiBaseUrl(
+    normalizeLocalFetchBaseUrl(options.baseUrl),
+  );
+  const effectiveFormat = resolveEffectiveApiFormat(fetchBase, options.apiFormat);
+  const isOllama = effectiveFormat === "ollama";
   const timeoutMs = Math.max(
     10000,
     Math.min(60000, (options.timeoutSeconds || 30) * 1000),
@@ -564,6 +549,7 @@ export async function testBrowserLocalLlmConnection(options: {
   try {
     const listed = await fetchBrowserLocalModels({
       baseUrl: options.baseUrl,
+      apiFormat: options.apiFormat,
       apiKey: options.apiKey,
       timeoutMs: 8000,
     });
@@ -593,28 +579,50 @@ export async function testBrowserLocalLlmConnection(options: {
     timeoutMs,
   );
 
-  const testModel =
-    options.model.trim() || discoveredModels[0] || "qwen3.5:9b";
+  const testModel = options.model.trim() || discoveredModels[0] || "";
+  if (!testModel) {
+    cleanup();
+    const msg = "Enter a model name (or ensure the server lists models) before testing.";
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - startedAt),
+      models: discoveredModels,
+      modelMeta,
+      error: msg,
+      errorInfo: {
+        kind: "http",
+        message: msg,
+        isCorsOrNetwork: false,
+        isHttps: isHttpsPageContext(),
+        baseUrl: options.baseUrl,
+        hints: [],
+      },
+    };
+  }
 
   try {
+    const pingMessages: RelayChatMessage[] = [
+      {
+        role: "system",
+        content: "Reply in one short sentence confirming you are online.",
+      },
+      { role: "user", content: "Ping from StudySync." },
+    ];
+
     if (isOllama) {
-      const nativeEndpoint = `${getOllamaRootUrl(fetchBase)}/api/chat`;
+      const nativeEndpoint = `${getOllamaRootUrlFromBase(fetchBase)}/api/chat`;
       try {
         const res = await fetch(nativeEndpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: buildAiAuthHeaders("ollama", options.apiKey, {
+            isBrowser: true,
+          }),
           signal,
           body: JSON.stringify({
             model: testModel,
             stream: false,
             think: false,
-            messages: [
-              {
-                role: "system",
-                content: "Reply in one short sentence confirming you are online.",
-              },
-              { role: "user", content: "Ping from StudySync." },
-            ],
+            messages: pingMessages,
             options: { num_predict: 60 },
           }),
         });
@@ -649,26 +657,65 @@ export async function testBrowserLocalLlmConnection(options: {
       }
     }
 
-    const res = await fetch(`${fetchBase}/chat/completions`, {
+    const endpoint = buildChatEndpointUrl(
+      fetchBase,
+      effectiveFormat === "ollama" ? "openai" : effectiveFormat,
+      testModel,
+      false,
+    );
+    const headers = buildAiAuthHeaders(
+      effectiveFormat === "ollama" ? "openai" : effectiveFormat,
+      options.apiKey,
+      { isBrowser: true },
+    );
+    const body =
+      effectiveFormat === "anthropic"
+        ? buildAnthropicRequestBody({
+            model: testModel,
+            messages: pingMessages,
+            maxTokens: 60,
+            stream: false,
+          })
+        : effectiveFormat === "gemini"
+          ? buildGeminiRequestBody({
+              messages: pingMessages,
+              maxTokens: 60,
+            })
+          : effectiveFormat === "openai_responses"
+            ? buildOpenAiResponsesRequestBody({
+                model: testModel,
+                messages: pingMessages,
+                maxTokens: 60,
+                stream: false,
+              })
+            : {
+                model: testModel,
+                max_tokens: 60,
+                stream: false,
+                messages: pingMessages,
+              };
+
+    let res = await fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${options.apiKey?.trim() || "ollama"}`,
-      },
+      headers,
       signal,
-      body: JSON.stringify({
-        model: testModel,
-        max_tokens: 60,
-        stream: false,
-        messages: [
-          {
-            role: "system",
-            content: "Reply in one short sentence confirming you are online.",
-          },
-          { role: "user", content: "Ping from StudySync." },
-        ],
-      }),
+      body: JSON.stringify(body),
     });
+
+    if (res.status === 404) {
+      const fallbackUrl = buildFallbackOpenAiEndpointUrl(
+        fetchBase,
+        effectiveFormat === "ollama" ? "openai" : effectiveFormat,
+      );
+      if (fallbackUrl && fallbackUrl !== endpoint) {
+        res = await fetch(fallbackUrl, {
+          method: "POST",
+          headers,
+          signal,
+          body: JSON.stringify(body),
+        });
+      }
+    }
 
     const text = await res.text();
     if (!res.ok) {
@@ -676,7 +723,7 @@ export async function testBrowserLocalLlmConnection(options: {
         discoveredModels.length > 0
           ? ` Available models: ${discoveredModels.slice(0, 6).join(", ")}`
           : "";
-      const msg = `HTTP ${res.status} from ${fetchBase}/chat/completions: ${text.slice(0, 180) || res.statusText}.${hintModels}`;
+      const msg = `HTTP ${res.status} from ${endpoint}: ${text.slice(0, 180) || res.statusText}.${hintModels}`;
       return {
         ok: false,
         latencyMs: Math.round(performance.now() - startedAt),
@@ -694,11 +741,29 @@ export async function testBrowserLocalLlmConnection(options: {
       };
     }
 
-    const parsed = JSON.parse(text) as {
-      model?: string;
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawReply = parsed.choices?.[0]?.message?.content?.trim() || "";
+    const parsedJson = JSON.parse(text) as Record<string, unknown>;
+    let rawReply = "";
+    let resolvedModel = testModel;
+    if (effectiveFormat === "anthropic") {
+      const out = parseAnthropicNonStreamResponse(parsedJson, testModel, 0);
+      rawReply = out.content;
+      resolvedModel = out.model;
+    } else if (effectiveFormat === "gemini") {
+      const out = parseGeminiNonStreamResponse(parsedJson, testModel, 0);
+      rawReply = out.content;
+      resolvedModel = out.model;
+    } else if (effectiveFormat === "openai_responses") {
+      const out = parseOpenAiResponsesNonStreamResponse(parsedJson, testModel, 0);
+      rawReply = out.content;
+      resolvedModel = out.model;
+    } else {
+      const choices = parsedJson.choices as
+        | Array<{ message?: { content?: string } }>
+        | undefined;
+      rawReply = choices?.[0]?.message?.content?.trim() || "";
+      resolvedModel =
+        typeof parsedJson.model === "string" ? parsedJson.model : testModel;
+    }
     const { cleanContent } = splitInlineThinkTags(rawReply);
 
     return {
@@ -706,7 +771,7 @@ export async function testBrowserLocalLlmConnection(options: {
       latencyMs: Math.round(performance.now() - startedAt),
       models: discoveredModels,
       modelMeta,
-      resolvedModel: parsed.model || testModel,
+      resolvedModel,
       reply: cleanContent || rawReply || "Connected!",
     };
   } catch (err) {
@@ -731,6 +796,7 @@ export async function testBrowserLocalLlmConnection(options: {
 
 export interface LocalLlmRelayOptions {
   baseUrl: string;
+  apiFormat?: AiApiFormat;
   apiKey?: string | null;
   model: string;
   messages: RelayChatMessage[];
@@ -771,9 +837,17 @@ export async function runLocalLlmChatRelay(
   options: LocalLlmRelayOptions,
 ): Promise<LocalLlmRelayResult> {
   const startedAt = Date.now();
-  const fetchBase = normalizeLocalFetchBaseUrl(options.baseUrl);
-  const endpoint = `${fetchBase}/chat/completions`;
-  const isOllama = isOllamaBaseUrl(fetchBase);
+  const fetchBase = sanitizeAiBaseUrl(
+    normalizeLocalFetchBaseUrl(options.baseUrl),
+  );
+  const effectiveFormat = resolveEffectiveApiFormat(fetchBase, options.apiFormat);
+  const endpoint = buildChatEndpointUrl(
+    fetchBase,
+    effectiveFormat,
+    options.model,
+    true,
+  );
+  const isOllama = effectiveFormat === "ollama";
   const timeoutMs =
     Math.max(30, Math.min(900, options.timeoutSeconds ?? 300)) * 1000;
   const budgets = computeDynamicAiBudgets(
@@ -788,25 +862,10 @@ export async function runLocalLlmChatRelay(
       ? Math.min(4000, budgets.profile.maxThinkingCharsCap)
       : budgets.maxThinkingChars;
 
-  const preparedMessages: RelayChatMessage[] =
-    options.think === false && !isOllama
-      ? options.messages.map((m, idx) => {
-          if (idx !== options.messages.length - 1 || m.role !== "user") {
-            return m;
-          }
-          if (typeof m.content === "string") {
-            return m.content.includes("/no_think")
-              ? m
-              : { ...m, content: `${m.content}\n/no_think` };
-          }
-          return m;
-        })
-      : options.messages;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${options.apiKey?.trim() || "ollama"}`,
-  };
+  const preparedMessages: RelayChatMessage[] = options.messages;
+  const headers = buildAiAuthHeaders(effectiveFormat, options.apiKey, {
+    isBrowser: true,
+  });
 
   const detectThinkingAbort = (thinkBuf: string): string | null => {
     if (effectiveMaxThinkingChars && thinkBuf.length > effectiveMaxThinkingChars) {
@@ -1041,7 +1100,261 @@ export async function runLocalLlmChatRelay(
       }
     }
 
+    if (!roundHandled && (effectiveFormat === "anthropic" || effectiveFormat === "gemini" || effectiveFormat === "openai_responses")) {
+      const reqBody =
+        effectiveFormat === "anthropic"
+          ? buildAnthropicRequestBody({
+              model: options.model,
+              messages: currentMessages,
+              temperature: options.temperature ?? 0.4,
+              maxTokens: effectiveMaxTokens,
+              stream: true,
+              tools: offerTools ? options.tools : undefined,
+              jsonMode: !offerTools && options.jsonMode,
+              think: options.think,
+            })
+          : effectiveFormat === "gemini"
+            ? buildGeminiRequestBody({
+                messages: currentMessages,
+                temperature: options.temperature ?? 0.4,
+                maxTokens: effectiveMaxTokens,
+                tools: offerTools ? options.tools : undefined,
+                jsonMode: !offerTools && options.jsonMode,
+              })
+            : buildOpenAiResponsesRequestBody({
+                model: options.model,
+                messages: currentMessages,
+                temperature: options.temperature ?? 0.4,
+                maxTokens: effectiveMaxTokens,
+                stream: true,
+                tools: offerTools ? options.tools : undefined,
+                jsonMode: !offerTools && options.jsonMode,
+                think: options.think,
+              });
+
+      const { signal, didTimeout, cleanup } = createAbortWithTimeout(
+        options.signal,
+        timeoutMs,
+      );
+
+      try {
+        let httpRes = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(reqBody),
+          signal,
+        });
+        if (httpRes.status === 404 && effectiveFormat === "openai_responses") {
+          const fallbackUrl = buildFallbackOpenAiEndpointUrl(fetchBase, effectiveFormat);
+          if (fallbackUrl && fallbackUrl !== endpoint) {
+            httpRes = await fetch(fallbackUrl, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(reqBody),
+              signal,
+            });
+          }
+        }
+        if (!httpRes.ok) {
+          const errText = await httpRes.text().catch(() => "");
+          throw new LocalLlmRelayError({
+            kind: "http",
+            message: `Local AI provider returned HTTP ${httpRes.status}: ${errText.slice(0, 240) || httpRes.statusText}`,
+            isCorsOrNetwork: false,
+            isHttps: isHttpsPageContext(),
+            baseUrl: options.baseUrl,
+            hints: [],
+          });
+        }
+        const contentType = String(httpRes.headers.get("content-type") || "");
+        if (contentType.includes("application/json") || !httpRes.body) {
+          const parsedJson = JSON.parse(await httpRes.text()) as Record<string, unknown>;
+          const normalized =
+            effectiveFormat === "anthropic"
+              ? parseAnthropicNonStreamResponse(parsedJson, options.model, round)
+              : effectiveFormat === "gemini"
+                ? parseGeminiNonStreamResponse(parsedJson, options.model, round)
+                : parseOpenAiResponsesNonStreamResponse(parsedJson, options.model, round);
+          resolvedModel = normalized.model;
+          if (normalized.thinking) {
+            roundThinking += normalized.thinking;
+            fullThinking += normalized.thinking;
+            options.onThinking?.(normalized.thinking);
+          }
+          if (normalized.content) {
+            roundContent = normalized.content;
+            options.onToken(normalized.content);
+          }
+          roundToolCalls = normalized.toolCalls;
+        } else {
+          const reader = httpRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let currentEvent = "";
+          const anthropicTools = new Map<number, RelayToolCall>();
+          const responseTools = new Map<string, RelayToolCall>();
+          const geminiTools: RelayToolCall[] = [];
+
+          const processProtoLine = (rawLine: string) => {
+            const line = rawLine.trim();
+            if (!line) {
+              currentEvent = "";
+              return;
+            }
+            if (line.startsWith("event:")) {
+              currentEvent = line.slice(6).trim();
+              return;
+            }
+            if (!line.startsWith("data:")) return;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") return;
+            let chunk: Record<string, unknown>;
+            try {
+              chunk = JSON.parse(payload);
+            } catch {
+              return;
+            }
+            if (effectiveFormat === "anthropic") {
+              const evtType = String(chunk.type || currentEvent);
+              if (evtType === "message_start") {
+                const msg = chunk.message as { model?: string } | undefined;
+                if (msg?.model) resolvedModel = msg.model;
+              } else if (evtType === "content_block_start") {
+                const idx = typeof chunk.index === "number" ? chunk.index : anthropicTools.size;
+                const block = chunk.content_block as { type?: string; id?: string; name?: string } | undefined;
+                if (block?.type === "tool_use" && block.name) {
+                  anthropicTools.set(idx, {
+                    id: block.id || `call_${round}_${idx}`,
+                    type: "function",
+                    function: { name: block.name, arguments: "" },
+                  });
+                }
+              } else if (evtType === "content_block_delta") {
+                const idx = typeof chunk.index === "number" ? chunk.index : 0;
+                const delta = chunk.delta as {
+                  type?: string;
+                  text?: string;
+                  thinking?: string;
+                  partial_json?: string;
+                } | undefined;
+                if (delta?.type === "text_delta" && delta.text) {
+                  roundContent += delta.text;
+                  options.onToken(delta.text);
+                } else if (delta?.type === "thinking_delta" && delta.thinking) {
+                  roundThinking += delta.thinking;
+                  fullThinking += delta.thinking;
+                  options.onThinking?.(delta.thinking);
+                } else if (delta?.type === "input_json_delta" && delta.partial_json) {
+                  const tc = anthropicTools.get(idx);
+                  if (tc) tc.function.arguments += delta.partial_json;
+                }
+              }
+            } else if (effectiveFormat === "gemini") {
+              const parsed = parseGeminiNonStreamResponse(chunk, resolvedModel, round);
+              resolvedModel = parsed.model;
+              if (parsed.thinking) {
+                roundThinking += parsed.thinking;
+                fullThinking += parsed.thinking;
+                options.onThinking?.(parsed.thinking);
+              }
+              if (parsed.content) {
+                roundContent += parsed.content;
+                options.onToken(parsed.content);
+              }
+              if (parsed.toolCalls.length > 0) geminiTools.push(...parsed.toolCalls);
+            } else {
+              const evtType = String(chunk.type || currentEvent);
+              if (evtType === "response.output_text.delta" && typeof chunk.delta === "string") {
+                roundContent += chunk.delta;
+                options.onToken(chunk.delta);
+              } else if (
+                (evtType === "response.reasoning_summary_text.delta" ||
+                  evtType === "response.reasoning_text.delta") &&
+                typeof chunk.delta === "string"
+              ) {
+                roundThinking += chunk.delta;
+                fullThinking += chunk.delta;
+                options.onThinking?.(chunk.delta);
+              } else if (evtType === "response.output_item.added") {
+                const item = chunk.item as { type?: string; id?: string; call_id?: string; name?: string } | undefined;
+                if (item?.type === "function_call" && item.name) {
+                  const key = item.id || item.call_id || `call_${round}_${responseTools.size}`;
+                  responseTools.set(key, {
+                    id: item.call_id || key,
+                    type: "function",
+                    function: { name: item.name, arguments: "" },
+                  });
+                }
+              } else if (evtType === "response.function_call_arguments.delta" && typeof chunk.delta === "string") {
+                const key = typeof chunk.item_id === "string" ? chunk.item_id : "";
+                const tc = responseTools.get(key);
+                if (tc) tc.function.arguments += chunk.delta;
+              } else if (evtType === "response.function_call_arguments.done") {
+                const key = typeof chunk.item_id === "string" ? chunk.item_id : "";
+                const tc = responseTools.get(key);
+                if (tc && typeof chunk.arguments === "string") tc.function.arguments = chunk.arguments;
+              } else if (evtType === "response.completed") {
+                const resp = chunk.response as { model?: string } | undefined;
+                if (resp?.model) resolvedModel = resp.model;
+              }
+            }
+          };
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || "";
+            for (const l of lines) processProtoLine(l);
+          }
+          if (buffer.trim()) processProtoLine(buffer);
+
+          if (effectiveFormat === "anthropic") {
+            roundToolCalls = Array.from(anthropicTools.entries())
+              .sort((a, b) => a[0] - b[0])
+              .map(([, tc]) => tc);
+          } else if (effectiveFormat === "gemini") {
+            roundToolCalls = geminiTools;
+          } else {
+            roundToolCalls = Array.from(responseTools.values());
+          }
+        }
+        roundHandled = true;
+      } catch (err) {
+        if (options.signal?.aborted) {
+          throw new LocalLlmRelayError(
+            classifyLocalFetchError(
+              new DOMException("Aborted", "AbortError"),
+              options.baseUrl,
+            ),
+          );
+        }
+        if (didTimeout()) {
+          throw new LocalLlmRelayError(
+            classifyLocalFetchError(
+              new Error(`Local AI timed out after ${Math.round(timeoutMs / 1000)}s`),
+              options.baseUrl,
+            ),
+          );
+        }
+        throw err instanceof LocalLlmRelayError
+          ? err
+          : new LocalLlmRelayError(
+              classifyLocalFetchError(err, options.baseUrl),
+            );
+      } finally {
+        cleanup();
+      }
+    }
+
     if (!roundHandled) {
+      const openaiEndpoint = isOllama
+        ? buildChatEndpointUrl(fetchBase, "openai", options.model, true)
+        : endpoint;
+      const openaiHeaders = buildAiAuthHeaders("openai", options.apiKey, {
+        isBrowser: true,
+      });
       const bodyObj: Record<string, unknown> = {
         model: options.model,
         messages: currentMessages,
@@ -1072,34 +1385,79 @@ export async function runLocalLlmChatRelay(
         timeoutMs,
       );
 
+      let activeUrl = openaiEndpoint;
       let httpRes: Response;
       try {
-        httpRes = await fetch(endpoint, {
+        httpRes = await fetch(activeUrl, {
           method: "POST",
-          headers,
+          headers: openaiHeaders,
           body: JSON.stringify(bodyObj),
           signal,
         });
 
-        if (httpRes.status === 400) {
-          const errBody = await httpRes.text().catch(() => "");
-          if (offerTools && /tool/i.test(errBody)) {
-            toolsAllowed = false;
+        if (httpRes.status === 404 && !isOllama) {
+          const fallbackUrl = buildFallbackOpenAiEndpointUrl(fetchBase, "openai");
+          if (fallbackUrl && fallbackUrl !== activeUrl) {
+            activeUrl = fallbackUrl;
+            httpRes = await fetch(activeUrl, {
+              method: "POST",
+              headers: openaiHeaders,
+              body: JSON.stringify(bodyObj),
+              signal,
+            });
           }
-          delete bodyObj.tools;
-          delete bodyObj.tool_choice;
-          delete bodyObj.response_format;
+        }
+
+        if (httpRes.status === 400 || httpRes.status === 422) {
+          let errBody = await httpRes.text().catch(() => "");
+          const hadVendorExt =
+            "repeat_penalty" in bodyObj ||
+            "presence_penalty" in bodyObj ||
+            "reasoning_effort" in bodyObj ||
+            "chat_template_kwargs" in bodyObj;
           delete bodyObj.repeat_penalty;
           delete bodyObj.presence_penalty;
           delete bodyObj.reasoning_effort;
           delete bodyObj.chat_template_kwargs;
 
-          httpRes = await fetch(endpoint, {
-            method: "POST",
-            headers,
-            body: JSON.stringify(bodyObj),
-            signal,
-          });
+          if (hadVendorExt) {
+            httpRes = await fetch(activeUrl, {
+              method: "POST",
+              headers: openaiHeaders,
+              body: JSON.stringify(bodyObj),
+              signal,
+            });
+            if (httpRes.status === 400 || httpRes.status === 422) {
+              errBody = await httpRes.text().catch(() => "");
+            }
+          }
+
+          if (httpRes.status === 400 || httpRes.status === 422) {
+            if (offerTools && /tool/i.test(errBody)) {
+              toolsAllowed = false;
+            }
+            delete bodyObj.tools;
+            delete bodyObj.tool_choice;
+            if (/response_format|json_object/i.test(errBody)) {
+              delete bodyObj.response_format;
+            }
+
+            httpRes = await fetch(activeUrl, {
+              method: "POST",
+              headers: openaiHeaders,
+              body: JSON.stringify(bodyObj),
+              signal,
+            });
+            if ((httpRes.status === 400 || httpRes.status === 422) && bodyObj.response_format) {
+              delete bodyObj.response_format;
+              httpRes = await fetch(activeUrl, {
+                method: "POST",
+                headers: openaiHeaders,
+                body: JSON.stringify(bodyObj),
+                signal,
+              });
+            }
+          }
         }
       } catch (err) {
         cleanup();

@@ -341,6 +341,7 @@ export async function POST(request: NextRequest) {
           commitAction: "commit_quiz",
           aiConfig: {
             baseUrl: aiConfig.baseUrl,
+            apiFormat: aiConfig.apiFormat,
             model: quizModel,
             contextWindow: aiConfig.contextWindow,
             timeoutSeconds: aiConfig.timeoutSeconds,
@@ -458,6 +459,7 @@ export async function POST(request: NextRequest) {
           commitAction: "commit_expand",
           aiConfig: {
             baseUrl: aiConfig.baseUrl,
+            apiFormat: aiConfig.apiFormat,
             model: aiConfig.model,
             contextWindow: budgets.contextWindow,
             timeoutSeconds: aiConfig.timeoutSeconds,
@@ -718,6 +720,7 @@ export async function POST(request: NextRequest) {
         commitAction: "commit_generate",
         aiConfig: {
           baseUrl: aiConfig.baseUrl,
+          apiFormat: aiConfig.apiFormat,
           model: aiConfig.model,
           contextWindow: budgets.contextWindow,
           timeoutSeconds: aiConfig.timeoutSeconds,

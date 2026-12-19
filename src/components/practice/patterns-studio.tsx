@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/page-header";
 import { useBackgroundAi } from "@/components/background-extraction-provider";
 import { runLocalLlmChatRelay, type RelayChatMessage } from "@/lib/local-llm-relay";
+import type { AiApiFormat } from "@/lib/ai-protocol";
 import { readSseStream, safeReadJsonResponse } from "@/lib/sse-client";
 import { postWithStreamOrRelay } from "@/lib/stream-or-relay-client";
 import { PyqUploadDialog } from "./pyq-upload-dialog";
@@ -228,6 +229,7 @@ export function PatternsStudio() {
               messages: RelayChatMessage[];
               aiConfig: {
                 baseUrl: string;
+                apiFormat?: AiApiFormat;
                 model: string;
                 contextWindow: number;
                 timeoutSeconds: number;
@@ -252,6 +254,7 @@ export function PatternsStudio() {
             for (const ch of json.chunks) {
               const relayRes = await runLocalLlmChatRelay({
                 baseUrl: ch.aiConfig.baseUrl,
+                apiFormat: ch.aiConfig.apiFormat,
                 model: ch.aiConfig.model,
                 contextWindow: ch.aiConfig.contextWindow,
                 timeoutSeconds: ch.aiConfig.timeoutSeconds,

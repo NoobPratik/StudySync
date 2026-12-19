@@ -614,6 +614,7 @@ export async function POST(request: NextRequest) {
       },
       relay: {
         baseUrl: cfg.baseUrl,
+        apiFormat: cfg.apiFormat,
         apiKey: isLocalLlmBaseUrl(cfg.baseUrl) ? cfg.apiKey : null,
         model: cfg.model,
         timeoutSeconds: cfg.timeoutSeconds,
