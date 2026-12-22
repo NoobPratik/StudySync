@@ -283,9 +283,75 @@ function computeLu(input: Frac[][]): {
   return { L: formatMatrix(L), U: formatMatrix(U) };
 }
 
+function evalFloatTokens(tokens: string[]): number {
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpr(): number {
+    let left = parseTerm();
+    while (peek() === "+" || peek() === "-") {
+      const op = consume();
+      const right = parseTerm();
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number {
+    let left = parseUnary();
+    while (peek() === "*" || peek() === "/") {
+      const op = consume();
+      const right = parseUnary();
+      if (op === "/" && right === 0) throw new Error("Division by zero");
+      left = op === "*" ? left * right : left / right;
+    }
+    return left;
+  }
+
+  function parseUnary(): number {
+    if (peek() === "-") {
+      consume();
+      return -parseUnary();
+    }
+    if (peek() === "+") {
+      consume();
+      return parseUnary();
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): number {
+    const tok = peek();
+    if (tok === "(") {
+      consume();
+      const val = parseExpr();
+      if (consume() !== ")") throw new Error("Mismatched parentheses");
+      return val;
+    }
+    if (tok !== undefined && /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(tok)) {
+      consume();
+      const num = Number(tok);
+      if (!Number.isFinite(num)) throw new Error("Numeric overflow in expression");
+      return num;
+    }
+    throw new Error(`Unexpected token '${tok ?? "EOF"}'`);
+  }
+
+  const result = parseExpr();
+  if (pos !== tokens.length) {
+    throw new Error("Trailing characters in expression");
+  }
+  if (!Number.isFinite(result)) {
+    throw new Error("Numeric overflow in expression");
+  }
+  return result;
+}
+
 function evalScalarExpr(expr: string): string {
   const tokens: string[] = [];
   let i = 0;
+  let hasScientific = false;
   const s = expr.replace(/\s+/g, "");
   while (i < s.length) {
     const ch = s[i];
@@ -297,10 +363,28 @@ function evalScalarExpr(expr: string): string {
       while (i < s.length && /[\d.]/.test(s[i])) {
         num += s[i++];
       }
+      if (i < s.length && (s[i] === "e" || s[i] === "E")) {
+        hasScientific = true;
+        num += s[i++];
+        if (i < s.length && (s[i] === "+" || s[i] === "-")) {
+          num += s[i++];
+        }
+        const expStart = i;
+        while (i < s.length && /\d/.test(s[i])) {
+          num += s[i++];
+        }
+        if (i === expStart) {
+          throw new Error(`Invalid scientific notation '${num}'`);
+        }
+      }
       tokens.push(num);
     } else {
       throw new Error(`Unsupported character '${ch}' in expression`);
     }
+  }
+
+  if (hasScientific) {
+    return String(evalFloatTokens(tokens));
   }
 
   let pos = 0;

@@ -4,6 +4,7 @@ import { ensureActiveTerm } from "./terms";
 import { ensureNoteText } from "./ai";
 import { cleanExtractedDocumentText } from "./text-sanitize";
 import { executeMathCompute } from "./math-compute";
+import { logWarn } from "./logger";
 import { hybridSearchNotes } from "./vector-search";
 
 export interface AiToolDefinition {
@@ -279,6 +280,14 @@ export function createNoteToolExecutor(options: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Math computation error";
         const summary = `math_compute(${String(args.operation || "")}) -> error: ${msg}`;
+        logWarn("note_tools", "math_compute_error", {
+          operation: String(args.operation || ""),
+          expression:
+            typeof args.expression === "string"
+              ? args.expression.slice(0, 200)
+              : undefined,
+          error: msg,
+        });
         options.onProgress?.(`[Tool] ${summary}`);
         return {
           summary,

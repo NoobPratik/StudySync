@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getApiUser } from "@/lib/session";
 import { recordAiLog } from "@/lib/ai";
+import { logError } from "@/lib/logger";
 import { ensureActiveTerm } from "@/lib/terms";
 
 const THREAD_INCLUDE = {
@@ -241,6 +242,10 @@ export async function POST(request: NextRequest) {
       webSources: baseMeta.webSources || [],
     });
   } catch (err) {
+    logError("ai_chat_save", "save_failed", {
+      userId: user.id,
+      error: err,
+    });
     return NextResponse.json(
       {
         error:

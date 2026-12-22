@@ -1,8 +1,10 @@
 import {
   computeDynamicAiBudgets,
+  containsRawToolCallMarkup,
   extractInlineToolCallsFromText,
   parseOllamaShowResponse,
   scaleTokensForProfile,
+  stripRawToolCallMarkup,
   type ModelMetadata,
 } from "./model-capabilities";
 import {
@@ -904,9 +906,22 @@ export async function runLocalLlmChatRelay(
   let resolvedModel = options.model;
   let openedNotes: RelayOpenedNoteRef[] = [...(options.initialOpenedNotes || [])];
   const toolSummaries: string[] = [];
+  let didNudgeNoTools = false;
+  let didRecoverLeakedToolCall = false;
 
-  for (let round = 0; round <= maxToolRounds; round++) {
+  for (let round = 0; round <= maxToolRounds + (didRecoverLeakedToolCall ? 1 : 0); round++) {
     const offerTools = toolsAllowed && round < maxToolRounds;
+    if (!offerTools && toolsAllowed && maxToolRounds > 0 && !didNudgeNoTools) {
+      didNudgeNoTools = true;
+      currentMessages = [
+        ...currentMessages,
+        {
+          role: "user",
+          content:
+            "You have reached the tool call limit. Do not call any more tools or output <tool_call> tags. Provide your complete final answer for the student now using the information already retrieved.",
+        },
+      ];
+    }
     let roundContent = "";
     let roundThinking = "";
     let roundToolCalls: RelayToolCall[] = [];
@@ -1814,6 +1829,23 @@ export async function runLocalLlmChatRelay(
       continue;
     }
 
+    if (containsRawToolCallMarkup(roundContent)) {
+      if (!didRecoverLeakedToolCall) {
+        didRecoverLeakedToolCall = true;
+        toolsAllowed = false;
+        currentMessages = [
+          ...currentMessages,
+          {
+            role: "user",
+            content:
+              "Do not output <tool_call> or <function=...> XML tags. Tools are disabled now. Write your complete final explanation directly for the student using the notes and data you already retrieved.",
+          },
+        ];
+        continue;
+      }
+      roundContent = stripRawToolCallMarkup(roundContent);
+    }
+
     if (!roundContent.trim() && round > 0 && round < maxToolRounds) {
       toolsAllowed = false;
       currentMessages = [
@@ -1831,7 +1863,7 @@ export async function runLocalLlmChatRelay(
     break;
   }
 
-  const trimmed = fullContent.trim();
+  const trimmed = stripRawToolCallMarkup(fullContent);
   if (!trimmed) {
     const errMsg = fullThinking.trim()
       ? "Local AI spent its entire response thinking without emitting final output. Try disabling Think mode or increasing timeout."

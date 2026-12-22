@@ -292,6 +292,21 @@ export function scaleTokensForProfile(
   return Math.max(128, Math.min(budgets.profile.maxOutputTokensCap, scaled));
 }
 
+export function containsRawToolCallMarkup(text: string): boolean {
+  if (!text) return false;
+  return /<\/?tool_call\b|<function\s*=/i.test(text);
+}
+
+export function stripRawToolCallMarkup(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<function\s*=\s*["']?[a-zA-Z0-9_.-]+["']?\s*>[\s\S]*?<\/function>/gi, "")
+    .replace(/<\/?tool_call\b[^>]*>/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export interface ExtractedInlineToolCall {
   id: string;
   type: "function";
@@ -301,10 +316,64 @@ export interface ExtractedInlineToolCall {
   };
 }
 
+function parseXmlToolParamValue(raw: string): unknown {
+  const val = raw.trim();
+  if (val === "true") return true;
+  if (val === "false") return false;
+  if (val === "null") return null;
+  if (val.startsWith("[") || val.startsWith("{")) {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}
+
+function parseXmlToolCalls(
+  cand: string,
+  round: number,
+  startIndex: number,
+  allowedToolNames: Set<string>,
+): ExtractedInlineToolCall[] {
+  const out: ExtractedInlineToolCall[] = [];
+  const fnMatches = Array.from(
+    cand.matchAll(
+      /<function\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?\s*>([\s\S]*?)<\/function>/gi,
+    ),
+  );
+  for (const fnMatch of fnMatches) {
+    const name = fnMatch[1]?.trim() || "";
+    if (!name || !allowedToolNames.has(name)) continue;
+
+    const body = fnMatch[2] || "";
+    const params: Record<string, unknown> = {};
+    const paramMatches = Array.from(
+      body.matchAll(
+        /<parameter\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?\s*>([\s\S]*?)<\/parameter>/gi,
+      ),
+    );
+    for (const pm of paramMatches) {
+      const key = pm[1]?.trim();
+      if (!key) continue;
+      params[key] = parseXmlToolParamValue(pm[2] ?? "");
+    }
+
+    out.push({
+      id: `inline_call_${round}_${startIndex + out.length}`,
+      type: "function",
+      function: { name, arguments: JSON.stringify(params) },
+    });
+  }
+  return out;
+}
+
 /**
  * Fallback detector for local/GGUF models (e.g. llama.cpp / Qwen) that emit
- * tool calls as JSON text in message.content (e.g. {"id":"tool_use","name":"...","input":{...}})
- * instead of native OpenAI tool_calls.
+ * tool calls as JSON text (e.g. {"id":"tool_use","name":"...","input":{...}})
+ * or Qwen XML (<tool_call><function=name><parameter=k>v</parameter></function></tool_call>)
+ * in message.content instead of native OpenAI tool_calls.
  */
 export function extractInlineToolCallsFromText(
   rawText: string,
@@ -322,6 +391,8 @@ export function extractInlineToolCallsFromText(
     for (const m of tagMatches) {
       if (m[1]?.trim()) candidates.push(m[1].trim());
     }
+  } else if (/<function\s*=/i.test(trimmed) && /<\/function>/i.test(trimmed)) {
+    candidates.push(trimmed);
   } else {
     const unfenced = trimmed
       .replace(/^```(?:json)?\s*/i, "")
@@ -377,7 +448,10 @@ export function extractInlineToolCallsFromText(
         pushIfTool(parsed);
       }
     } catch {
-      // Ignore non-JSON text
+      const xmlCalls = parseXmlToolCalls(cand, round, out.length, allowedToolNames);
+      if (xmlCalls.length > 0) {
+        out.push(...xmlCalls);
+      }
     }
   }
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getApiUser } from "@/lib/session";
+import { logError, logWarn } from "@/lib/logger";
 import {
   createNoteToolExecutor,
   MATH_COMPUTE_TOOL,
@@ -87,6 +88,10 @@ export async function POST(request: NextRequest) {
       const tc = callList[i];
       const toolCallId = tc.id || `call_${i}`;
       if (!ALLOWED_TOOL_NAMES.has(tc.name)) {
+        logWarn("ai_tools_api", "disallowed_tool_call", {
+          userId: user.id,
+          tool: tc.name,
+        });
         results.push({
           toolCallId,
           name: tc.name,
@@ -118,6 +123,10 @@ export async function POST(request: NextRequest) {
         : {}),
     });
   } catch (err) {
+    logError("ai_tools_api", "execution_failed", {
+      userId: user.id,
+      error: err,
+    });
     return NextResponse.json(
       {
         error: err instanceof Error ? err.message : "Failed to execute AI tool",

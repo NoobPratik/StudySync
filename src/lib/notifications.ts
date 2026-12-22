@@ -1,5 +1,6 @@
 import "server-only";
 import * as webpush from "web-push";
+import { logError } from "./logger";
 import { prisma } from "./prisma";
 import { expandCalendarEvents } from "./calendar-recurrence";
 import { getZonedDayBounds, resolveTimeZone } from "./timezone";
@@ -121,12 +122,17 @@ async function claimNotificationOnce(
   dedupKey: string,
 ): Promise<boolean> {
   try {
-    await prisma.notificationLog.create({
-      data: { userId, dedupKey },
+    const res = await prisma.notificationLog.createMany({
+      data: [{ userId, dedupKey }],
+      skipDuplicates: true,
     });
-    return true;
-  } catch {
-    // Unique constraint hit => already notified for this window
+    return res.count > 0;
+  } catch (err) {
+    logError("notifications", "claim_dedup_failed", {
+      userId,
+      dedupKey,
+      error: err,
+    });
     return false;
   }
 }

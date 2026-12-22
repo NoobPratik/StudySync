@@ -34,10 +34,13 @@ import {
 import { cleanExtractedDocumentText } from "./text-sanitize";
 import {
   computeDynamicAiBudgets,
+  containsRawToolCallMarkup,
   extractInlineToolCallsFromText,
   scaleTokensForProfile,
+  stripRawToolCallMarkup,
   type DynamicAiBudgets,
 } from "./model-capabilities";
+import { logError, logWarn } from "./logger";
 import type { AiToolCall, AiToolDefinition } from "./note-tools";
 
 const UPLOAD_ROOT = path.resolve(
@@ -358,13 +361,32 @@ export async function recordAiLog(entry: {
   errorMessage?: string | null;
 }): Promise<string | null> {
   try {
+    const effectiveStatus = entry.status || "SUCCESS";
+    if (effectiveStatus === "ERROR") {
+      logError("ai_log", "request_failed", {
+        userId: entry.userId,
+        feature: entry.feature,
+        model: entry.model,
+        durationMs: Math.max(0, Math.round(entry.durationMs)),
+        error: entry.errorMessage || "Unknown AI error",
+      });
+    } else if (entry.rawOutput && containsRawToolCallMarkup(entry.rawOutput)) {
+      logWarn("ai_log", "raw_tool_call_in_output", {
+        userId: entry.userId,
+        feature: entry.feature,
+        model: entry.model,
+        durationMs: Math.max(0, Math.round(entry.durationMs)),
+        snippet: entry.rawOutput.slice(0, 400),
+      });
+    }
+
     const created = await prisma.aiLog.create({
       data: {
         userId: entry.userId,
         feature: entry.feature,
         model: entry.model,
         durationMs: Math.max(0, Math.round(entry.durationMs)),
-        status: entry.status || "SUCCESS",
+        status: effectiveStatus,
         inputPrompt: entry.inputPrompt.slice(0, 120000),
         thinking: entry.thinking ? entry.thinking.slice(0, 80000) : null,
         rawOutput: entry.rawOutput ? entry.rawOutput.slice(0, 80000) : null,
@@ -391,7 +413,13 @@ export async function recordAiLog(entry: {
       });
     }
     return created.id;
-  } catch {
+  } catch (err) {
+    logError("ai_log", "persist_failed", {
+      userId: entry.userId,
+      feature: entry.feature,
+      model: entry.model,
+      error: err,
+    });
     return null;
   }
 }
@@ -583,9 +611,22 @@ export async function callAiChat(options: {
     let combinedThinking = "";
     let combinedContent = "";
     let resolvedModel = selectedModel;
+    let didNudgeNoTools = false;
+    let didRecoverLeakedToolCall = false;
 
-    for (let round = 0; round <= maxRounds; round++) {
+    for (let round = 0; round <= maxRounds + (didRecoverLeakedToolCall ? 1 : 0); round++) {
       const offerTools = toolsAllowed && round < maxRounds;
+      if (!offerTools && toolsAllowed && maxRounds > 0 && !didNudgeNoTools) {
+        didNudgeNoTools = true;
+        currentMessages = [
+          ...currentMessages,
+          {
+            role: "user",
+            content:
+              "You have reached the tool call limit. Do not call any more tools or output <tool_call> tags. Provide your complete final answer for the student now using the information already retrieved.",
+          },
+        ];
+      }
       let roundHandled = false;
       let roundToolCalls: AiToolCall[] = [];
       let roundContent = "";
@@ -926,6 +967,12 @@ export async function callAiChat(options: {
         if (inlineCalls.length > 0) {
           roundToolCalls = inlineCalls;
           roundContent = "";
+        } else if (containsRawToolCallMarkup(roundContent)) {
+          logWarn("ai_chat", "inline_tool_call_parse_failed", {
+            model: resolvedModel,
+            round,
+            snippet: roundContent.slice(0, 400),
+          });
         }
       }
 
@@ -955,6 +1002,29 @@ export async function callAiChat(options: {
         continue;
       }
 
+      if (containsRawToolCallMarkup(roundContent)) {
+        logWarn("ai_chat", "raw_tool_call_leaked", {
+          model: resolvedModel,
+          round,
+          offerTools,
+          snippet: roundContent.slice(0, 400),
+        });
+        if (!didRecoverLeakedToolCall) {
+          didRecoverLeakedToolCall = true;
+          toolsAllowed = false;
+          currentMessages = [
+            ...currentMessages,
+            {
+              role: "user",
+              content:
+                "Do not output <tool_call> or <function=...> XML tags. Tools are disabled now. Write your complete final explanation directly for the student using the notes and data you already retrieved.",
+            },
+          ];
+          continue;
+        }
+        roundContent = stripRawToolCallMarkup(roundContent);
+      }
+
       if (!roundContent && round > 0 && round < maxRounds) {
         toolsAllowed = false;
         currentMessages = [
@@ -974,7 +1044,7 @@ export async function callAiChat(options: {
       break;
     }
 
-    const finalText = combinedContent.trim();
+    const finalText = stripRawToolCallMarkup(combinedContent);
     if (!finalText) {
       throw new Error("AI provider returned an empty response.");
     }
@@ -1123,9 +1193,22 @@ export async function callAiChatStream(options: {
   let fullContent = "";
   let fullThinking = "";
   let resolvedModel = selectedModel;
+  let didNudgeNoTools = false;
+  let didRecoverLeakedToolCall = false;
 
-  for (let round = 0; round <= maxToolRounds; round++) {
+  for (let round = 0; round <= maxToolRounds + (didRecoverLeakedToolCall ? 1 : 0); round++) {
     const offerTools = toolsAllowed && round < maxToolRounds;
+    if (!offerTools && toolsAllowed && maxToolRounds > 0 && !didNudgeNoTools) {
+      didNudgeNoTools = true;
+      currentMessages = [
+        ...currentMessages,
+        {
+          role: "user",
+          content:
+            "You have reached the tool call limit. Do not call any more tools or output <tool_call> tags. Provide your complete final answer for the student now using the information already retrieved.",
+        },
+      ];
+    }
     let roundContent = "";
     let roundThinking = "";
     let roundToolCalls: AiToolCall[] = [];
@@ -1871,6 +1954,12 @@ export async function callAiChatStream(options: {
       if (inlineCalls.length > 0) {
         roundToolCalls = inlineCalls;
         roundContent = "";
+      } else if (containsRawToolCallMarkup(roundContent)) {
+        logWarn("ai_stream", "inline_tool_call_parse_failed", {
+          model: resolvedModel,
+          round,
+          snippet: roundContent.slice(0, 400),
+        });
       }
     }
 
@@ -1904,6 +1993,29 @@ export async function callAiChatStream(options: {
       continue;
     }
 
+    if (containsRawToolCallMarkup(roundContent)) {
+      logWarn("ai_stream", "raw_tool_call_leaked", {
+        model: resolvedModel,
+        round,
+        offerTools,
+        snippet: roundContent.slice(0, 400),
+      });
+      if (!didRecoverLeakedToolCall) {
+        didRecoverLeakedToolCall = true;
+        toolsAllowed = false;
+        currentMessages = [
+          ...currentMessages,
+          {
+            role: "user",
+            content:
+              "Do not output <tool_call> or <function=...> XML tags. Tools are disabled now. Write your complete final explanation directly for the student using the notes and data you already retrieved.",
+          },
+        ];
+        continue;
+      }
+      roundContent = stripRawToolCallMarkup(roundContent);
+    }
+
     if (!roundContent.trim() && round > 0 && round < maxToolRounds) {
       toolsAllowed = false;
       currentMessages = [
@@ -1921,7 +2033,7 @@ export async function callAiChatStream(options: {
     break;
   }
 
-  const trimmed = fullContent.trim();
+  const trimmed = stripRawToolCallMarkup(fullContent);
   if (!trimmed) {
     const errMsg = fullThinking.trim()
       ? "AI spent its entire response thinking without emitting final output. Try a faster model (e.g. Gemini 2.5 Flash) or increase max timeout."
